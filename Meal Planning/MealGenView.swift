@@ -4,10 +4,6 @@
 //
 //  Created by Zachary Greenhill on 3/2/25.
 //
-// NOTE:
-// This is for demostration purposes and can be removed later
-// NOTE:
-// Can be removed now
 
 import SwiftUI
 
@@ -15,6 +11,8 @@ struct RecipeGeneratorView: View {
     @State private var ingredients: String = ""
     @State private var recipe: String = "Your recipe will appear here..."
     @State private var isLoading = false
+    
+    private let mealGenAPI = MealGenAPI()
     
     var body: some View {
         VStack(spacing: 20) {
@@ -48,33 +46,44 @@ struct RecipeGeneratorView: View {
         .padding()
     }
     
-    func fetchRecipe() {
-        let ingredientList = ingredients.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    private func fetchRecipe() {
+        let ingredientList = ingredients
+            .split(separator: ",")
+            .map {
+                $0.trimmingCharacters(
+                    in: .whitespacesAndNewlines
+                )
+            }
+            .filter { !$0.isEmpty }
+        
         guard !ingredientList.isEmpty else {
             recipe = "Please enter at least one ingredient."
             return
         }
         
-        //print(ingredientList)
-
         isLoading = true
-        generateRecipe(ingredients: ingredientList) { result in
-            DispatchQueue.main.async {
-                if let result = result {
+        
+        Task   {
+            do {
+                let result = try await mealGenAPI.generateRecipe(
+                    ingredients: ingredientList
+                )
+                await MainActor.run {
                     recipe = result
-                } else {
-                    recipe = "Failed to generate recipe. Please try again."
+                    isLoading = false
                 }
-                isLoading = false
+                
+            } catch {
+                await MainActor.run {
+                    recipe =
+                    "Failed to generate recipe:\(error.localizedDescription)"
+                    isLoading = false
+                }
             }
         }
     }
 }
 
-
-struct RecipeGeneratorView_Previews: PreviewProvider {
-    static var previews: some View {
-        RecipeGeneratorView()
-    }
+#Preview {
+    RecipeGeneratorView()
 }
-

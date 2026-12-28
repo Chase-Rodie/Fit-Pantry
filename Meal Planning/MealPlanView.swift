@@ -662,18 +662,19 @@ struct MealGenerationView: View {
     
     // Makes API call to generate recipe
     func generate() {
-        recipe = "Generating your recipe..."
         //let ingredients = foodAliases.map { $0.alias }
-        let ingredients = foodAliases.map { $0.name }
-
-        Fit_Pantry.generateRecipeWithOpenAI(ingredients: ingredients) { result in
-            DispatchQueue.main.async {
-                if let result = result {
-                    recipe = result
-                    print(recipe)
-                } else {
-                    recipe = "Failed to generate recipe. Please try again."
-                }
+        let ingredients = foodAliases
+            .map { $0.name }
+            .filter { !$0.isEmpty }
+        
+        recipe = "Generating your recipe..."
+        
+        Task { @MainActor in
+            do {
+                recipe = try await MealGenAPI()
+                    .generateRecipe(ingredients: ingredients)
+            } catch {
+                recipe = error.localizedDescription
             }
         }
     }

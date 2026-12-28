@@ -7,140 +7,98 @@
 
 import Foundation
 
-// Structures to process API requests
-struct ChatMessage: Codable {
-    let role: String
-    let content: String
-}
-
-struct ChatRequest: Codable {
-    let model: String
-    let messages: [ChatMessage]
-    let temperature: Double
-}
-
-struct ChatChoice: Codable {
-    let message: ChatMessage
-}
-
-struct ChatResponse: Codable {
-    let choices: [ChatChoice]
-}
-
-// Get Recpie with OpenAI API request
-func generateRecipeWithOpenAI(ingredients: [String], completion: @escaping (String?) -> Void) {
-    print(ingredients)
-    guard let url = URL(string: "https://api.openai.com/v1/chat/completions") else {
-        completion(nil)
-        return
-    }
-    
-    // Obscure the OpenAI API key
-    let p1 = "Bearer sk-proj-j7UgsHc-wC2ubXG1HpFR7XRSHM0R"
-    let p2 = "_kOc5StGoNjUypEa27WoZxfabi_rf-wSW_KOjx_JBBzCboT3BlbkFJ8SVSywj"
-    var request = URLRequest(url: url)
-    request.httpMethod = "POST"
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    let lastPart = "-7EpTVuAaol7dOFulEl4JvgSpVwH8CAPlsN6PRb7LiCdkxxrl8eYK5t8l9ZrWw2ibgA"
-    let p4 = p1 + p2 + lastPart
-    request.setValue(p4, forHTTPHeaderField: "Authorization")
-   
-    // System Prompt
-    let systemMessage = """
-    You are a helpful chef assistant that generates healthy recipes. Only respond with the following sections, formatted clearly and without any extra descriptions or commentary:
-
-    [Insert recipe name here]
-
-    Ingredients:
-    - [List ingredients here]
-
-    Instructions:
-    1. [Step-by-step instructions here]
-    """
-    
-    // User prompt
-    let formattedIngredients = ingredients.joined(separator: ", ")
-    let prompt = "Create a healthy and delicious recipe using only the following ingredients: \(formattedIngredients)."
-    
-    // Request
-    let chatRequest = ChatRequest(
-        model: "gpt-4o-mini", // Or use "gpt-4" if you have access
-        messages: [
-            ChatMessage(role: "system", content: systemMessage),
-            ChatMessage(role: "user", content: prompt)
-        ],
-        temperature: 0.7
-    )
-
-    guard let jsonData = try? JSONEncoder().encode(chatRequest) else {
-        completion(nil)
-        return
-    }
-
-    request.httpBody = jsonData
-
-    let task = URLSession.shared.dataTask(with: request) { data, response, error in
-        guard let data = data, error == nil else {
-            completion(nil)
-            return
-        }
-
-        if let chatResponse = try? JSONDecoder().decode(ChatResponse.self, from: data) {
-            completion(chatResponse.choices.first?.message.content)
-        } else {
-            completion(nil)
-        }
-    }
-
-    task.resume()
-}
-
-
-///  DEPRECIATED AND NO LONGER USED
-struct RecipeRequest: Codable {
+struct RecipeGenerationRequest: Codable {
     let ingredients: [String]
 }
 
-struct RecipeResponse: Codable {
+struct RecipeGenerationResponse: Codable {
     let recipe: String
 }
 
-func generateRecipe(ingredients: [String], completion: @escaping (String?) -> Void) {
-    //let url = URL(string: "http://172.127.24.215:42647/generate_recipe/")!
-    let url = URL(string: "http://localhost:42647/generate_recipe/")!
-    var request = URLRequest(url: url)
-    request.httpMethod = "POST"
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+enum MealGenAPIError: LocalizedError {
+    case invalidURL
+    case invalidResponse
+    case serverError(statusCode: Int)
+    case emptyIngredients
+    case decodingFailed
 
-    let requestData = RecipeRequest(ingredients: ingredients)
-    let jsonData = try? JSONEncoder().encode(requestData)
-    request.httpBody = jsonData
+    var errorDescription: String? {
+        switch self {
+        case .invalidURL:
+            return "The recipe service URL is invalid."
 
-    let task = URLSession.shared.dataTask(with: request) { data, response, error in
-        guard let data = data, error == nil else {
-            completion(nil)
-            return
-        }
+        case .invalidResponse:
+            return "The recipe service returned an invalid response."
 
-        if let recipeResponse = try? JSONDecoder().decode(RecipeResponse.self, from: data) {
-            completion(recipeResponse.recipe)
-        } else {
-            completion(nil)
+        case .serverError(let statusCode):
+            return "The recipe service failed with status code \(statusCode)."
+
+        case .emptyIngredients:
+            return "Add at least one ingredient before generating a recipe."
+
+        case .decodingFailed:
+            return "The recipe response could not be read."
         }
     }
-
-    task.resume()
-     
 }
 
+final class MealGenAPI {
 
-// Example usage
-/*
-generateRecipe(ingredients: ["chicken breast", "rice", "soy sauce", "garlic"]) { response in
-    if let recipe = response {
-        print("Generated Recipe:\n\(recipe)")
-    } else {
-        print("Failed to fetch recipe")
+    private let session: URLSession
+    private let baseURL: URL
+
+    init(
+        session: URLSession = .shared,
+        baseURL: URL = URL(string: "http://localhost:42647")!
+    ) {
+        self.session = session
+        self.baseURL = baseURL
+    }
+
+    func generateRecipe(ingredients: [String]) async throws -> String {
+        let cleanedIngredients = ingredients
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+
+        guard !cleanedIngredients.isEmpty else {
+            throw MealGenAPIError.emptyIngredients
+        }
+
+        let url = baseURL.appendingPathComponent("generate-recipe")
+
+        var request = URLRequest(url: url)
+
+        request.httpMethod = "POST"
+        request.setValue(
+            "application/json",
+            forHTTPHeaderField: "Content-Type"
+        )
+
+        let requestBody = RecipeGenerationRequest(
+            ingredients: cleanedIngredients
+        )
+
+        request.httpBody = try JSONEncoder().encode(requestBody)
+
+        let (data, response) = try await session.data(for: request)
+
+        guard let httpResponse = response as? HTTPURLResponse else {
+            throw MealGenAPIError.invalidResponse
+        }
+
+        guard (200...299).contains(httpResponse.statusCode) else {
+            throw MealGenAPIError.serverError(
+                statusCode: httpResponse.statusCode
+            )
+        }
+
+        guard let decodedResponse = try? JSONDecoder().decode(
+            RecipeGenerationResponse.self,
+            from: data
+        ) else {
+            throw MealGenAPIError.decodingFailed
+        }
+
+        return decodedResponse.recipe
     }
 }
-*/
