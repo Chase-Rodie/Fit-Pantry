@@ -26,11 +26,6 @@ struct RootView: View {
             // Check if there's an authenticated user when the view appears
             let authUser = try? AuthenticationManager.shared.getAuthenticatedUser()
             self.showSignInView = authUser == nil
-
-            // Request HealthKit access when the app loads
-            HealthKitManager.shared.requestAuthorization { success in
-                print(success ? "HealthKit Authorized!" : "HealthKit Not authorized")
-            }
         }
         .fullScreenCover(isPresented: $showSignInView) {
             // Show the authentication screen in full-screen mode if needed

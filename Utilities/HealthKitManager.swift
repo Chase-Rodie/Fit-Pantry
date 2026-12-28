@@ -43,10 +43,11 @@ class HealthKitManager {
         // Request authorization for reading and writing the defined types
         healthStore.requestAuthorization(toShare: typesToShare, read: typesToRead) { success, error in
             if success {
-                print("HealthKit authorization successful")
+                print("HealthKit authorization request completed")
             } else {
                 print("Authorization failed: \(error?.localizedDescription ?? "unknown error")")
             }
+            // Success indicates the request completed, not that access was granted.
             completion(success)
         }
     }
@@ -87,6 +88,11 @@ class HealthKitManager {
     
     // Fetches step count for a given day
     func fetchStepCount(for date: Date, completion: @escaping (Double?) -> Void) {
+        guard HKHealthStore.isHealthDataAvailable() else {
+            completion(nil)
+            return
+        }
+
         guard let stepType = HKQuantityType.quantityType(forIdentifier: .stepCount) else {
             print("Step count type is unavailable.")
             completion(nil)

@@ -22,8 +22,10 @@ struct HomePageView: View {
     @ObservedObject var retrieveworkoutdata = RetrieveWorkoutData()
     @State private var progressValues: [Double] = Array(repeating: 1, count: 5)
     @State private var selectedDate: Date = Date()
-    @State private var stepCount: Int = 0
+    @State private var stepCount: Int? = nil
     @State private var stepGoal: Int = 10000
+    @State private var isRequestingHealthAccess = false
+    @State private var healthAccessMessage: String? = nil
     @Binding var showSignInView: Bool
     let dayIndex: Int = 1
 
@@ -49,8 +51,7 @@ struct HomePageView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 15) {
                     VStack(alignment: .leading, spacing: 10) {
-                        StepCountBar(steps: stepCount, goal: stepGoal)
-                            .padding(.top, 20)
+                        healthAccessSection
 //                        DatePicker("Select Date", selection: $selectedDate, displayedComponents: .date)
 //                            .datePickerStyle(.compact)
 //                            .padding(.horizontal)
@@ -149,28 +150,11 @@ struct HomePageView: View {
                     }
                     .navigationBarBackButtonHidden(true)
 
-                    // On appear: fetch workout progress and HealthKit step count
+                    // Refresh available data without presenting permission prompts.
                     .onAppear {
                         fetchAllDaysProgress()
+                        refreshStepCount()
 
-                        HealthKitManager.shared.requestAuthorization { success in
-                            if success {
-                                print("HealthKit authorized")
-                                // Request HealthKit permissions and fetch today's step count
-                                HealthKitManager.shared.fetchStepCount(for: Date()) { steps in
-                                    if let steps = steps {
-                                        DispatchQueue.main.async {
-                                            self.stepCount = Int(steps)
-                                            print("Step count fetched: \(steps)")
-                                        }
-                                    } else {
-                                        print("Failed to fetch step count")
-                                    }
-                                }
-                            } else {
-                                print("Failed to authorize HealthKit")
-                            }
-                        }
                         // Load or reset workout plan
                         retrieveworkoutdata.workoutPlanExists { exists in
                             DispatchQueue.main.async {
@@ -187,6 +171,73 @@ struct HomePageView: View {
                 }
             }
             .accentColor(.background)
+        }
+    }
+
+    private var healthAccessSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            StepCountBar(steps: stepCount, goal: stepGoal)
+                .padding(.top, 20)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    requestHealthAccess()
+                } label: {
+                    Label(
+                        isRequestingHealthAccess ? "Requesting access..." : "Manage Apple Health access",
+                        systemImage: "heart"
+                    )
+                }
+                .buttonStyle(.bordered)
+                .disabled(isRequestingHealthAccess)
+
+                Text(healthAccessMessage ?? "Choose whether Fit Pantry can use your steps and nutrition data.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal)
+        }
+    }
+
+    // Only a deliberate action by a signed-in user can request permissions.
+    private func requestHealthAccess() {
+        guard let userID = Auth.auth().currentUser?.uid else {
+            healthAccessMessage = "Sign in before requesting Apple Health access."
+            return
+        }
+        guard !isRequestingHealthAccess else { return }
+
+        isRequestingHealthAccess = true
+        healthAccessMessage = nil
+
+        HealthKitManager.shared.requestAuthorization { success in
+            DispatchQueue.main.async {
+                isRequestingHealthAccess = false
+                guard Auth.auth().currentUser?.uid == userID else { return }
+
+                if success {
+                    // Completion does not mean the user granted every permission.
+                    healthAccessMessage = "Review or change your permissions in the Apple Health app."
+                    refreshStepCount()
+                } else {
+                    healthAccessMessage = "Couldn't request Apple Health access. Please try again."
+                }
+            }
+        }
+    }
+
+    // A read query does not trigger the HealthKit authorization sheet.
+    private func refreshStepCount() {
+        guard let userID = Auth.auth().currentUser?.uid else {
+            stepCount = nil
+            return
+        }
+
+        HealthKitManager.shared.fetchStepCount(for: Date()) { steps in
+            DispatchQueue.main.async {
+                guard Auth.auth().currentUser?.uid == userID else { return }
+                stepCount = steps.map { Int($0) }
+            }
         }
     }
 
