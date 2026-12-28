@@ -33,7 +33,7 @@ struct FoodJournalAddItemView: View {
 
     
     // Search Mangager Object to handle queries
-    @ObservedObject var searchManager = SearchManager()
+    @StateObject private var searchManager = SearchManager()
     
     // let now = Date()
     
@@ -45,13 +45,9 @@ struct FoodJournalAddItemView: View {
                         .padding()
                         .textFieldStyle(RoundedBorderTextFieldStyle())
                     
-                    // Update search on each character being entered
-                        .onChange(of: searchText) { oldValue, newValue in
-                            if newValue.isEmpty {
-                                searchManager.items = []
-                            } else {
-                                searchManager.fetchItems(searchQuery: newValue)
-                            }
+                    // The manager debounces typing and cancels stale results.
+                        .onChange(of: searchText) { _, newValue in
+                            searchManager.fetchItems(searchQuery: newValue)
                         }
                     if !searchText.isEmpty {
                         Button(action: {
@@ -62,6 +58,20 @@ struct FoodJournalAddItemView: View {
                         }
                         .padding(.trailing, 8)
                     }
+                }
+                if searchManager.isSearching {
+                    ProgressView("Searching foods…")
+                        .padding(.vertical, 8)
+                } else if let error = searchManager.searchError {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(.red)
+                    Button("Retry") {
+                        searchManager.fetchItems(searchQuery: searchText)
+                    }
+                } else if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && searchManager.items.isEmpty {
+                    Text("No matching foods")
+                        .foregroundStyle(.secondary)
                 }
                 // Display search results
                 List(searchManager.items, id: \.id) {item in

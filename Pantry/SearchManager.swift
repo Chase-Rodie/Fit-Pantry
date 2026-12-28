@@ -9,12 +9,25 @@ import Foundation
 import FirebaseFirestore
 import Combine
 
+@MainActor
 class SearchManager: ObservableObject {
     
     private var db = Firestore.firestore()
     let dbName = "Food" // Change later for production
     
-    @Published var items: [Food] = []
+    @Published private(set) var items: [Food] = []
+    @Published private(set) var isSearching = false
+    @Published private(set) var searchError: String?
+
+    private var pendingSearch: DispatchWorkItem?
+    private var searchID = UUID()
+
+    // The shared Food collection is reused by both food-entry screens.
+    // Keep the catalog only in memory and refresh after five minutes.
+    private static var cachedCatalog: [Food]?
+    private static var catalogFetchedAt: Date?
+    private static let catalogLifetime: TimeInterval = 5 * 60
+    private static var catalogWaiters: [(Result<[Food], Error>) -> Void] = []
     
     // Reserved keywords
     let CAL_KEY = "CALORIES"
@@ -22,129 +35,76 @@ class SearchManager: ObservableObject {
     let CARB_KEY = "CARBS"
     let PROT_KEY = "PROTEIN"
     
-    // Function to fetch items based on a search query
+    // Debounce typing and invalidate older requests (including when cleared).
     func fetchItems(searchQuery: String) {
-        
-        // Check to see if there is an equal operator
-        let query = processSearchTerm(searchQuery)
-        
-        // If there is an '=' & there is something before or after it
-        if (query.before != nil && query.after != nil) {
-            
-            var keywordFlag = false
-            var keyword = ""
-            if (query.before?.uppercased() == CAL_KEY){
-                keyword = "Calories"
-                keywordFlag = true
-            }
-            else if (query.before?.uppercased() == FAT_KEY){
-                keyword = "Fat (g)"
-                keywordFlag = true
-            }
-            else if (query.before?.uppercased() == CARB_KEY){
-                keyword = "Carbohydrate (g)"
-                keywordFlag = true
-            }
-            else if (query.before?.uppercased() == PROT_KEY){
-                keyword = "Protein (g)"
-                keywordFlag = true
-            }
-            
-            var operandFlag = false
-            let operandCheck = parseFirstCharacter(from: query.after ?? "")
-            if operandCheck.firstCharacter == "<" || operandCheck.firstCharacter == ">" {
-                operandFlag = true
-            }
-            
-            var valueFlag = false
-            var value = 0.0
-            if operandFlag == true {
-                value = Double(operandCheck.remainingString) ?? -1
-                if value >= 0 {
-                    valueFlag = true
-                }
-            }
-            else {
-                value = Double(query.after ?? "") ?? -1
-                if value >= 0 {
-                    valueFlag = true
-                }
-            }
-            
-            if (keywordFlag == true && valueFlag == true) {
-                
-                // Perform search for items greater than criteria
-                if operandCheck.firstCharacter == ">" {
-                    getItemGreater(field: keyword, searchQuery: value) { result in
-                        switch result {
-                        case .success(let fetchedItems):
-                            DispatchQueue.main.async {
-                                self.items = fetchedItems
-                            }
-                        case .failure(let error):
-                            print("Error fetching items: \(error.localizedDescription)")
-                        }
-                    }
-                }
-                
-                // Perform search for items less than criteria
-                else if operandCheck.firstCharacter == "<" {
-                    getItemLess(field: keyword, searchQuery: value) { result in
-                        switch result {
-                        case .success(let fetchedItems):
-                            DispatchQueue.main.async {
-                                self.items = fetchedItems
-                            }
-                        case .failure(let error):
-                            print("Error fetching items: \(error.localizedDescription)")
-                        }
-                    }
-                }
-                else {
-                    getItemByValue(field: keyword, searchQuery: value) { result in
-                        switch result {
-                        case .success(let fetchedItems):
-                            DispatchQueue.main.async {
-                                self.items = fetchedItems
-                            }
-                        case .failure(let error):
-                            print("Error fetching items: \(error.localizedDescription)")
-                        }
-                    }
-                }
-            }
-            else {
-                getItemByName(searchQuery: searchQuery) { result in
-                    switch result {
-                    case .success(let fetchedItems):
-                        DispatchQueue.main.async {
-                            // Filter the items locally after fetching all of them
-                            self.items = self.filterItems(fetchedItems, withQuery: searchQuery)
-                        }
-                    case .failure(let error):
-                        print("Error fetching items: \(error.localizedDescription)")
-                    }
+        pendingSearch?.cancel()
+        pendingSearch = nil
+
+        let requestID = UUID()
+        searchID = requestID
+        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        items = []
+        searchError = nil
+        isSearching = !query.isEmpty
+        guard !query.isEmpty else { return }
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.searchID == requestID else { return }
+            self.pendingSearch = nil
+            self.performSearch(query, requestID: requestID)
+        }
+        pendingSearch = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    private func performSearch(_ searchQuery: String, requestID: UUID) {
+        let finish: (Result<[Food], Error>) -> Void = { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self, self.searchID == requestID else { return }
+                self.isSearching = false
+                switch result {
+                case .success(let foods):
+                    self.items = foods
+                case .failure(let error):
+                    self.searchError = "Couldn't search for food. Please try again."
+                    print("Error fetching foods: \(error.localizedDescription)")
                 }
             }
         }
-        
-        // Search by name (if there's no '=' in query)
-        else {
-            getItemByName(searchQuery: searchQuery) { result in
-                switch result {
-                case .success(let fetchedItems):
-                    DispatchQueue.main.async {
-                        // Filter the items locally after fetching all of them
-                        self.items = self.filterItems(fetchedItems, withQuery: searchQuery)
-                    }
-                case .failure(let error):
-                    print("Error fetching items: \(error.localizedDescription)")
+
+        // Preserve the existing nutrient comparisons (e.g. PROTEIN=>20).
+        let query = processSearchTerm(searchQuery)
+        if let before = query.before, let after = query.after {
+            let fields = [
+                CAL_KEY: "Calories",
+                FAT_KEY: "Fat (g)",
+                CARB_KEY: "Carbohydrate (g)",
+                PROT_KEY: "Protein (g)"
+            ]
+            let operand = parseFirstCharacter(from: after)
+            let isComparison = operand.firstCharacter == "<" || operand.firstCharacter == ">"
+            let number = isComparison ? operand.remainingString : after
+
+            if let field = fields[before.uppercased()],
+               let value = Double(number), value >= 0 {
+                if operand.firstCharacter == ">" {
+                    getItemGreater(field: field, searchQuery: value, completion: finish)
+                } else if operand.firstCharacter == "<" {
+                    getItemLess(field: field, searchQuery: value, completion: finish)
+                } else {
+                    getItemByValue(field: field, searchQuery: value, completion: finish)
                 }
+                return
             }
+        }
+
+        getItemByName(searchQuery: searchQuery) { [weak self] result in
+            guard let self = self, self.searchID == requestID else { return }
+            finish(result.map { self.filterItems($0, withQuery: searchQuery) })
         }
     }
 
-    
     // Function to filter items based on the search query (case-insensitive partial matching)
     func filterItems(_ items: [Food], withQuery query: String) -> [Food] {
         // Make the query case-insensitive
@@ -160,49 +120,61 @@ class SearchManager: ObservableObject {
     }
 
     func getItemByName(searchQuery: String, completion: @escaping (Result<[Food], Error>) -> Void) {
+        if let catalog = Self.cachedCatalog,
+           let fetchedAt = Self.catalogFetchedAt,
+           Date().timeIntervalSince(fetchedAt) < Self.catalogLifetime {
+            completion(.success(catalog))
+            return
+        }
+
+        // If another search is already downloading the catalog, join that
+        // request rather than starting another full collection read.
+        Self.catalogWaiters.append(completion)
+        guard Self.catalogWaiters.count == 1 else { return }
+
         db.collection(dbName)
             .getDocuments { snapshot, error in
+                let result: Result<[Food], Error>
                 if let error = error {
-                    completion(.failure(error))
-                    return
+                    result = .failure(error)
+                } else if let snapshot = snapshot {
+                    let fetchedItems: [Food] = snapshot.documents.compactMap { d in
+                        let calories = (d["Calories"] as? Double ?? 0.0)
+                        let fat = (d["Fat (g)"] as? Double ?? 0.0)
+                        let carbohydrates = (d["Carbohydrate (g)"] as? Double ?? 0.0)
+                        let protein = (d["Protein (g)"] as? Double ?? 0.0)
+                        
+                        let food = Food(
+                            id: d.documentID,
+                            name: d["name"] as? String ?? "",
+                            foodGroup: d["Food Group"] as? String ?? "",
+                            food_id: d["ID"] as? Int32 ?? 0,
+                            calories: calories,
+                            fat: fat,
+                            carbohydrates: carbohydrates,
+                            protein: protein,
+                            suitableFor: d["suitableFor"] as? [String] ?? []
+                        )
+                        return food
+                    }
+                    result = .success(fetchedItems)
+                } else {
+                    result = .success([])
                 }
 
-                guard let snapshot = snapshot else {
-                    completion(.success([]))
-                    return
-                }
+                DispatchQueue.main.async {
+                    if case .success(let catalog) = result {
+                        Self.cachedCatalog = catalog
+                        Self.catalogFetchedAt = Date()
+                    }
 
-                // Log the document data to ensure correct data
-                snapshot.documents.forEach { document in
-                    print("Fetched document data: \(document.data())")
+                    let waiters = Self.catalogWaiters
+                    Self.catalogWaiters.removeAll()
+                    waiters.forEach { $0(result) }
                 }
-
-                // Map Firestore data to Food model with rounding
-                let fetchedItems: [Food] = snapshot.documents.compactMap { d in
-                    let calories = (d["Calories"] as? Double ?? 0.0)
-                    let fat = (d["Fat (g)"] as? Double ?? 0.0)
-                    let carbohydrates = (d["Carbohydrate (g)"] as? Double ?? 0.0)
-                    let protein = (d["Protein (g)"] as? Double ?? 0.0)
-                    
-                    let food = Food(
-                        id: d.documentID,
-                        name: d["name"] as? String ?? "",
-                        foodGroup: d["Food Group"] as? String ?? "",
-                        food_id: d["ID"] as? Int32 ?? 0,
-                        calories: calories,
-                        fat: fat,
-                        carbohydrates: carbohydrates,
-                        protein: protein,
-                        suitableFor: d["suitableFor"] as? [String] ?? []
-                    )
-                    return food
-                }
-
-                // Return the successfully fetched items
-                completion(.success(fetchedItems))
             }
     }
-    
+
     func getItemGreater(field: String, searchQuery: Double, completion: @escaping (Result<[Food], Error>) -> Void) {
         db.collection(dbName)
             .whereField(field, isGreaterThan: searchQuery)
