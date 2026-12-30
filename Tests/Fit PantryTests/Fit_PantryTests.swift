@@ -131,4 +131,56 @@ final class Capstone_ProjectTests: XCTestCase {
         XCTAssertEqual(UnitConverter.suggestedUnit(for: "Chicken breast"), "g")
     }
 
+
+    func testSmallQuantitiesStayVisible() throws {
+        let kilograms = try XCTUnwrap(UnitConverter.convert(amount: 1, from: "g", to: "kg"))
+        XCTAssertEqual(UnitConverter.displayQuantity(kilograms), "0.001")
+        XCTAssertEqual(UnitConverter.displayQuantity(2), "2")
+        XCTAssertEqual(UnitConverter.displayQuantity(0), "0")
+        XCTAssertEqual(try XCTUnwrap(Double(UnitConverter.displayQuantity(0.00000001))),
+                       0.00000001, accuracy: 0.000000000001)
+    }
+
+    func testOrdinaryBreadSuggestsSliceWithoutInventingAWeight() {
+        XCTAssertEqual(UnitConverter.suggestedUnit(for: "White Bread"), "slice")
+        XCTAssertEqual(UnitConverter.suggestedUnit(for: "Bread, white"), "slice")
+        XCTAssertEqual(UnitConverter.suggestedUnit(for: "Bread pudding"), "g")
+        XCTAssertNil(UnitConverter.consumedGrams(amount: 1, unit: "slice", portionGrams: nil))
+    }
+
+    func testInventorySelectionUsesDocumentIDAcrossRefreshes() {
+        let original = selectionFood("waffle-a", quantity: 3)
+        let refreshed = selectionFood("waffle-a", quantity: 2)
+        let distinct = selectionFood("waffle-b", quantity: 1)
+
+        XCTAssertNotEqual(original.id, refreshed.id)
+        let selected = MealPlanner.selectedInventoryItems(
+            from: [refreshed, original, distinct],
+            ids: ["waffle-a"], category: .prepared
+        )
+        XCTAssertEqual(selected.count, 1)
+        XCTAssertEqual(selected.first?.id, refreshed.id)
+        XCTAssertEqual(selected.first?.quantity, 2)
+
+        let both = MealPlanner.selectedInventoryItems(
+            from: [refreshed, distinct],
+            ids: ["waffle-a", "waffle-b"], category: .prepared
+        )
+        XCTAssertEqual(both.map(\.pantryDocID), ["waffle-a", "waffle-b"])
+    }
+
+    func testInventorySelectionIgnoresUnavailableAndOtherCategory() {
+        let empty = selectionFood("empty", quantity: 0)
+        let ingredient = selectionFood("ingredient", quantity: 1, category: .ingredient)
+        let selected = MealPlanner.selectedInventoryItems(
+            from: [empty, ingredient], ids: ["empty", "ingredient"], category: .prepared
+        )
+        XCTAssertTrue(selected.isEmpty)
+    }
+
+    private func selectionFood(_ id: String, quantity: Double, category: MealCategory = .prepared) -> MealPlanner {
+        MealPlanner(pantryDocID: id, name: "Waffle Plain", foodID: id,
+                    imageURL: nil, category: category, quantity: quantity, unit: "piece")
+    }
+
 }

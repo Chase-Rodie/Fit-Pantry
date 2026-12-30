@@ -54,6 +54,18 @@ struct MealPlanner: Identifiable, Hashable, Equatable {
         consumedGrams == nil && !UnitConverter.isWeight(consumedUnit ?? "g")
     }
     
+    // Pantry selections refer to the persistent document, not the temporary
+    // UUID of a freshly fetched MealPlanner. Keep history UUIDs independent.
+    static func selectedInventoryItems(
+        from inventory: [MealPlanner], ids: Set<String>, category: MealCategory
+    ) -> [MealPlanner] {
+        var seen = Set<String>()
+        return inventory.filter { meal in
+            meal.category == category && meal.quantity > 0 &&
+                ids.contains(meal.pantryDocID) && seen.insert(meal.pantryDocID).inserted
+        }
+    }
+
     static func == (lhs: MealPlanner, rhs: MealPlanner) -> Bool {
         return lhs.id == rhs.id
     }

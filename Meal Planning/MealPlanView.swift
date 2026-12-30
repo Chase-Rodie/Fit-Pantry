@@ -18,14 +18,17 @@ struct MealPlanView: View {
     @State private var mealPlan: [MealPlanner] = []
     @State private var isLoading = true
     @State private var selectedCategory: MealCategory = .prepared
-    @State private var selectedMeals: Set<MealPlanner> = []
+    @State private var selectedPantryIDs: Set<String> = []
+    private var selectedMeals: [MealPlanner] {
+        MealPlanner.selectedInventoryItems(from: mealPlan, ids: selectedPantryIDs, category: selectedCategory)
+    }
     @State private var showQuantityInput = false
     @State private var selectedMealType: MealType = .breakfast
-    @State private var inputQuantities: [UUID: String] = [:]
-    @State private var portionWeights: [UUID: String] = [:]
-    @State private var quantityErrors: [UUID: String] = [:]
-    @EnvironmentObject var userManager: UserManager
-    @State private var selectedUnits: [UUID: String] = [:]
+    @State private var inputQuantities: [String: String] = [:]
+    @State private var portionWeights: [String: String] = [:]
+    @State private var quantityErrors: [String: String] = [:]
+    @State private var selectedUnits: [String: String] = [:]
+    @FocusState private var focusedQuantityField: MealQuantityField?
 
     
     @State private var showMealGen = false
@@ -56,7 +59,7 @@ struct MealPlanView: View {
                 .pickerStyle(SegmentedPickerStyle())
                 .padding(.horizontal)
                 .onChange(of: selectedCategory) { newValue in
-                    selectedMeals.removeAll()
+                    selectedPantryIDs.removeAll()
                 }
 
                 HStack {
@@ -121,32 +124,34 @@ struct MealPlanView: View {
                             .padding()
                     } else {
                         List {
-                            ForEach(filteredMeals) { meal in
+                            ForEach(filteredMeals, id: \.pantryDocID) { meal in
                                 HStack {
                                     NavigationLink(destination: MealDetailView(meal: meal.name, foodID: meal.foodID)) {
                                         VStack(alignment: .leading) {
-                                            Text("\(meal.name) (\(meal.quantity, specifier: "%.1f") \(meal.unit ?? "g"))")
+                                            Text("\(meal.name) (\(UnitConverter.displayQuantity(meal.quantity)) \(meal.unit ?? "g"))")
                                                 .font(.title3)
                                             
-                                            Text("Tap to view details")
-                                                .font(.subheadline)
-                                                .foregroundColor(.gray)
+                                            if filteredMeals.filter({ $0.name == meal.name }).count > 1 {
+                                                Text("Food #\(meal.foodID)")
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                            }
                                         }
                                     }
 
                                     Spacer()
 
                                     Button(action: {
-                                        if selectedMeals.contains(meal) {
-                                            selectedMeals.remove(meal)
+                                        if selectedPantryIDs.contains(meal.pantryDocID) {
+                                            selectedPantryIDs.remove(meal.pantryDocID)
                                         } else {
-                                            selectedMeals.insert(meal)
+                                            selectedPantryIDs.insert(meal.pantryDocID)
                                         }
                                     }) {
-                                        Image(systemName: selectedMeals.contains(meal) ? "checkmark.circle.fill" : "plus.circle")
+                                        Image(systemName: selectedPantryIDs.contains(meal.pantryDocID) ? "checkmark.circle.fill" : "plus.circle")
                                             .font(.title2)
                                             .foregroundColor(
-                                                selectedMeals.contains(meal) ? Color("Orange") : Color("BackgroundColor")
+                                                selectedPantryIDs.contains(meal.pantryDocID) ? Color("Orange") : Color("BackgroundColor")
                                             )
                                     }
                                     .buttonStyle(PlainButtonStyle())
@@ -175,14 +180,15 @@ struct MealPlanView: View {
                         }
                         
                         HStack {
-                            Text("Add selected to:")
+                            Text("Add \(selectedMeals.count) to:")
                             ForEach(MealType.allCases) { type in
                                 Button(type.rawValue) {
                                     selectedMealType = type
                                     inputQuantities = [:]
                                     portionWeights = [:]
                                     quantityErrors = [:]
-                                    selectedUnits = Dictionary(uniqueKeysWithValues: selectedMeals.map { ($0.id, $0.unit ?? "g") })
+                                    selectedUnits = Dictionary(uniqueKeysWithValues: selectedMeals.map { ($0.pantryDocID, $0.unit ?? "g") })
+                                    focusedQuantityField = nil
                                     showQuantityInput = true
                                 }
                                 .padding(6)
@@ -207,125 +213,133 @@ struct MealPlanView: View {
                 }
             }
             .sheet(isPresented: $showQuantityInput) {
-                VStack {
-                    Text("How much of each selected item was eaten?")
-                        .font(.headline)
-                        .padding()
-                    if let goal = userManager.currentUser?.profile.goal {
-                                let flaggedMessages = selectedMeals.compactMap { MealFilter.flaggedReason(for: $0, goal: goal) }
-
-                                if !flaggedMessages.isEmpty {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text("⚠️ Nutrition Considerations:")
-                                            .font(.headline)
-                                            .foregroundColor(.orange)
-
-                                        ForEach(flaggedMessages, id: \.self) { message in
-                                            Text("• \(message)")
-                                                .font(.footnote)
-                                                .foregroundColor(.secondary)
-                                        }
-                                    }
-                                    .padding()
-                                    .background(Color.yellow.opacity(0.1))
-                                    .cornerRadius(10)
-                                    .padding(.horizontal)
-                                }
-                            }
-                    ScrollView {
-                        ForEach(Array(selectedMeals), id: \.self) { meal in
-                            QuantityInputRow(
-                                meal: meal,
-                                amount: Binding(
-                                    get: { inputQuantities[meal.id] ?? "" },
-                                    set: { inputQuantities[meal.id] = $0 }
-                                ),
-                                selectedUnit: Binding(
-                                    get: { selectedUnits[meal.id] ?? meal.unit ?? "g" },
-                                    set: { selectedUnits[meal.id] = $0 }
-                                ),
-                                portionWeight: Binding(
-                                    get: { portionWeights[meal.id] ?? "" },
-                                    set: { portionWeights[meal.id] = $0 }
-                                ),
-                                error: quantityErrors[meal.id]
-                            )
-                        }
-                    }
-                    Button(action: {
-                        quantityErrors = [:]
-                        var validMeals: [(meal: MealPlanner, amount: Double, consumedUnit: String, pantryAmount: Double, grams: Double)] = []
-
-                        for meal in selectedMeals {
-                            guard let eaten = UnitConverter.quantity(from: inputQuantities[meal.id] ?? "") else {
-                                quantityErrors[meal.id] = "Enter an amount greater than zero."
-                                continue
-                            }
-                            let pantryUnit = meal.unit ?? "g"
-                            let unit = selectedUnits[meal.id] ?? pantryUnit
-
-                            guard let pantryAmount = UnitConverter.convert(amount: eaten, from: unit, to: pantryUnit) else {
-                                quantityErrors[meal.id] = "Use a unit compatible with your pantry item."
-                                continue
-                            }
-                            guard pantryAmount <= meal.quantity + 0.000000001 else {
-                                quantityErrors[meal.id] = "You only have \(meal.quantity.formatted()) \(pantryUnit)."
-                                continue
-                            }
-                            guard let grams = UnitConverter.consumedGrams(
-                                amount: eaten, unit: unit,
-                                portionGrams: UnitConverter.quantity(from: portionWeights[meal.id] ?? "")
-                            ) else {
-                                quantityErrors[meal.id] = "Enter the total weight eaten in grams."
-                                continue
-                            }
-                            validMeals.append((meal, eaten, unit, min(pantryAmount, meal.quantity), grams))
-                        }
-                        guard validMeals.count == selectedMeals.count else { return }
-
-                        for value in validMeals {
-                            let meal = value.meal
-                            updatePantryQuantity(docID: meal.pantryDocID, amount: -value.pantryAmount,
-                                                 unit: meal.unit ?? "g")
-
-                            var updatedMeal = meal
-                            updatedMeal.consumedAmount = value.amount
-                            updatedMeal.consumedUnit = value.consumedUnit
-                            updatedMeal.consumedGrams = value.grams
-                            updatedMeal.actualConsumedPantryAmount = value.pantryAmount
-                            updatedMeal.quantity -= value.pantryAmount
-                            mealManager.appendMeal(for: selectedDate, type: selectedMealType, meal: updatedMeal)
-                            logMeal(for: updatedMeal, amount: value.amount, type: selectedMealType)
-
-                            if let index = mealPlan.firstIndex(where: { $0.id == meal.id }) {
-                                mealPlan[index].quantity -= value.pantryAmount
-                            }
-                        }
-
-                        selectedMeals.removeAll()
-                        inputQuantities.removeAll()
-                        portionWeights.removeAll()
-                        showQuantityInput = false
-                    }) {
-                        Text("Submit")
-                            .font(.headline)
-                            .padding()
-                            .frame(maxWidth: .infinity)
-                            .background(Color("Navy"))
-                            .foregroundColor(.white)
-                            .cornerRadius(10)
-                    }
-
-                    .padding()
-                }
+                quantitySheet
+                    .presentationDetents([.large])
             }
             .sheet(isPresented: $showMealGen) {
-                MealGenerationView(selectedMeals: selectedMeals)
+                MealGenerationView(selectedMeals: Set(selectedMeals))
             }
 
         }
     }
     
+    private var quantitySheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(selectedMeals, id: \.pantryDocID) { meal in
+                        QuantityInputRow(
+                            meal: meal,
+                            amount: Binding(
+                                get: { inputQuantities[meal.pantryDocID] ?? "" },
+                                set: { inputQuantities[meal.pantryDocID] = $0 }
+                            ),
+                            selectedUnit: Binding(
+                                get: { selectedUnits[meal.pantryDocID] ?? meal.unit ?? "g" },
+                                set: { selectedUnits[meal.pantryDocID] = $0 }
+                            ),
+                            portionWeight: Binding(
+                                get: { portionWeights[meal.pantryDocID] ?? "" },
+                                set: { portionWeights[meal.pantryDocID] = $0 }
+                            ),
+                            focusedField: $focusedQuantityField,
+                            error: quantityErrors[meal.pantryDocID],
+                            showFoodID: selectedMeals.filter { $0.name == meal.name }.count > 1
+                        )
+                    }
+                }
+                .padding()
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("Log \(selectedMealType.rawValue.lowercased())")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") {
+                        focusedQuantityField = nil
+                        showQuantityInput = false
+                    }
+                }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { focusedQuantityField = nil }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button(action: submitSelectedMeals) {
+                    Text(selectedMeals.count == 1 ? "Log food" : "Log \(selectedMeals.count) foods")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity)
+                        .padding()
+                        .background(Color("Navy"))
+                        .foregroundStyle(.white)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                .disabled(selectedMeals.isEmpty)
+                .padding(.horizontal)
+                .padding(.vertical, 8)
+                .background(.regularMaterial)
+            }
+        }
+    }
+
+    private func submitSelectedMeals() {
+        quantityErrors = [:]
+        var validMeals: [(meal: MealPlanner, amount: Double, consumedUnit: String, pantryAmount: Double, grams: Double)] = []
+
+        for meal in selectedMeals {
+            guard let eaten = UnitConverter.quantity(from: inputQuantities[meal.pantryDocID] ?? "") else {
+                quantityErrors[meal.pantryDocID] = "Enter an amount greater than zero."
+                continue
+            }
+            let pantryUnit = meal.unit ?? "g"
+            let unit = selectedUnits[meal.pantryDocID] ?? pantryUnit
+
+            guard let pantryAmount = UnitConverter.convert(amount: eaten, from: unit, to: pantryUnit) else {
+                quantityErrors[meal.pantryDocID] = "Use a unit compatible with your pantry item."
+                continue
+            }
+            guard pantryAmount <= meal.quantity + 0.000000001 else {
+                quantityErrors[meal.pantryDocID] = "You only have \(UnitConverter.displayQuantity(meal.quantity)) \(pantryUnit)."
+                continue
+            }
+            guard let grams = UnitConverter.consumedGrams(
+                amount: eaten, unit: unit,
+                portionGrams: UnitConverter.quantity(from: portionWeights[meal.pantryDocID] ?? "")
+            ) else {
+                quantityErrors[meal.pantryDocID] = "Enter the total weight eaten in grams."
+                continue
+            }
+            validMeals.append((meal, eaten, unit, min(pantryAmount, meal.quantity), grams))
+        }
+        guard !validMeals.isEmpty, validMeals.count == selectedMeals.count else { return }
+
+        for value in validMeals {
+            let meal = value.meal
+            updatePantryQuantity(docID: meal.pantryDocID, amount: -value.pantryAmount,
+                                 unit: meal.unit ?? "g")
+
+            var updatedMeal = meal
+            updatedMeal.consumedAmount = value.amount
+            updatedMeal.consumedUnit = value.consumedUnit
+            updatedMeal.consumedGrams = value.grams
+            updatedMeal.actualConsumedPantryAmount = value.pantryAmount
+            updatedMeal.quantity -= value.pantryAmount
+            mealManager.appendMeal(for: selectedDate, type: selectedMealType, meal: updatedMeal)
+            logMeal(for: updatedMeal, amount: value.amount, type: selectedMealType)
+
+            if let index = mealPlan.firstIndex(where: { $0.pantryDocID == meal.pantryDocID }) {
+                mealPlan[index].quantity -= value.pantryAmount
+            }
+        }
+
+        selectedPantryIDs.removeAll()
+        inputQuantities.removeAll()
+        portionWeights.removeAll()
+        focusedQuantityField = nil
+        showQuantityInput = false
+    }
+
 // Updates the pantry quantity in Firestore based on user input
     func updatePantryQuantity(docID: String, amount: Double, unit: String) {
         guard let userID = Auth.auth().currentUser?.uid else {
@@ -494,15 +508,13 @@ struct MealPlanView: View {
                     }
                 }
                 group.notify(queue: .main) {
-                    guard let goal = userManager.currentUser?.profile.goal,
-                          let preferences = userManager.currentUser?.profile.dietaryPreferences else {
-                        print("Missing user goal or preferences")
-                        self.mealPlan = fetchedMeals // fallback
-                        isLoading = false
-                        continuation.resume()
-                        return
+                    self.mealPlan = fetchedMeals.sorted {
+                        let comparison = $0.name.localizedCaseInsensitiveCompare($1.name)
+                        return comparison == .orderedSame
+                            ? $0.pantryDocID < $1.pantryDocID
+                            : comparison == .orderedAscending
                     }
-                    self.mealPlan = fetchedMeals
+                    selectedPantryIDs.formIntersection(Set(mealPlan.map(\.pantryDocID)))
                     isLoading = false
                     continuation.resume()
                 }
@@ -738,55 +750,96 @@ struct MealGenerationView: View {
     }
 }
 
+enum MealQuantityField: Hashable {
+    case amount(String)
+    case portionWeight(String)
+}
+
 struct QuantityInputRow: View {
     let meal: MealPlanner
     @Binding var amount: String
     @Binding var selectedUnit: String
     @Binding var portionWeight: String
+    @FocusState.Binding var focusedField: MealQuantityField?
     let error: String?
+    let showFoodID: Bool
 
     var units: [String] { UnitConverter.compatibleUnits(with: meal.unit ?? "g") }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(meal.name)
-                .font(.subheadline)
-
-            HStack {
-                TextField("Amount", text: $amount)
-                    .keyboardType(.decimalPad)
-                    .textFieldStyle(RoundedBorderTextFieldStyle())
-
-                Picker("Unit", selection: $selectedUnit) {
-                    ForEach(units, id: \.self) { unit in
-                        Text(unit).tag(unit)
-                    }
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(meal.name)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Available: \(UnitConverter.displayQuantity(meal.quantity)) \(meal.unit ?? "g")")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                if showFoodID {
+                    Text("Food #\(meal.foodID)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .pickerStyle(MenuPickerStyle())
-                .frame(width: 80)
-                .onChange(of: selectedUnit) { _, _ in
-                    amount = ""
-                    portionWeight = ""
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Amount eaten")
+                    .font(.subheadline)
+                HStack(spacing: 12) {
+                    TextField("Quantity", text: $amount)
+                        .keyboardType(.decimalPad)
+                        .textFieldStyle(.roundedBorder)
+                        .focused($focusedField, equals: .amount(meal.pantryDocID))
+
+                    if units.count == 1 {
+                        Text(units[0])
+                            .foregroundStyle(.secondary)
+                            .fixedSize()
+                    } else {
+                        Picker("Unit", selection: $selectedUnit) {
+                            ForEach(units, id: \.self) { unit in
+                                Text(unit).tag(unit)
+                            }
+                        }
+                        .pickerStyle(.menu)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .onChange(of: selectedUnit) { _, _ in
+                            amount = ""
+                            portionWeight = ""
+                        }
+                    }
                 }
             }
 
             if !UnitConverter.isWeight(selectedUnit) {
-                TextField("Total weight eaten (g)", text: $portionWeight)
-                    .keyboardType(.decimalPad)
-                    .textFieldStyle(.roundedBorder)
-                Text("Use a scale or package label; portion weights vary by food.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Total weight eaten")
+                        .font(.subheadline)
+                    HStack {
+                        TextField("Weight", text: $portionWeight)
+                            .keyboardType(.decimalPad)
+                            .textFieldStyle(.roundedBorder)
+                            .focused($focusedField, equals: .portionWeight(meal.pantryDocID))
+                        Text("g")
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("Enter the total grams from a scale or package label.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
 
             if let error = error {
                 Text(error)
-                    .foregroundColor(.red)
-                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(.horizontal)
-        .padding(.bottom, 5)
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
     }
 }
 

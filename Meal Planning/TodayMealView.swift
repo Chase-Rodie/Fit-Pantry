@@ -35,7 +35,7 @@ struct TodayMealView: View {
                 List {
                     ForEach(meals) { meal in
                         HStack {
-                            Text("\(meal.name) (\(meal.consumedAmount ?? 0, specifier: "%.1f") \(meal.consumedUnit ?? "g"))")
+                            Text("\(meal.name) (\(UnitConverter.displayQuantity(meal.consumedAmount ?? 0)) \(meal.consumedUnit ?? "g"))")
                             Spacer()
                             Button(action: {
                                 withAnimation {

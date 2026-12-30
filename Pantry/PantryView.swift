@@ -77,7 +77,7 @@ struct PantryView: View {
                                 HStack {
                                     Text(item.name)
                                     Spacer()
-                                    Text("\(item.quantity, specifier: "%.1f") \(item.unit)")
+                                    Text("\(UnitConverter.displayQuantity(item.quantity)) \(item.unit)")
                                         .foregroundColor(Color("BackgroundColor"))
                                 }
                             }

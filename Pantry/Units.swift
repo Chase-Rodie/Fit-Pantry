@@ -64,6 +64,14 @@ struct UnitConverter {
         return value
     }
 
+    // Keep small nonzero quantities visible without unnecessary trailing zeroes.
+    // This is display-only; the stored Double is never rounded.
+    static func displayQuantity(_ amount: Double) -> String {
+        guard amount.isFinite else { return "—" }
+        if amount == 0 { return "0" }
+        return String(format: "%.6g", locale: Locale(identifier: "en_US_POSIX"), amount)
+    }
+
     // A non-weight quantity needs the total grams of the actual portion,
     // not a guessed universal weight for a cup, slice, or serving.
     static func consumedGrams(amount: Double, unit: String, portionGrams: Double?) -> Double? {
@@ -83,6 +91,15 @@ struct UnitConverter {
         if words.contains("slice") || words.contains("slices") { return "slice" }
         if words.contains("loaf") || words.contains("loaves") { return "loaf" }
         if words.contains("waffle") || words.contains("waffles") { return "piece" }
+        // Ordinary sliced breads are convenient to log by slice. Do not
+        // infer a gram weight from the name or extend this to mixed dishes.
+        let normalizedName = words.filter { !$0.isEmpty }.joined(separator: " ")
+        let slicedBreadNames: Set<String> = [
+            "white bread", "bread white", "whole wheat bread", "bread whole wheat",
+            "wheat bread", "bread wheat", "rye bread", "bread rye",
+            "sourdough bread", "bread sourdough", "multigrain bread", "bread multigrain"
+        ]
+        if slicedBreadNames.contains(normalizedName) { return "slice" }
         return "g"
     }
 

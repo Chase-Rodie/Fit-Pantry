@@ -24,9 +24,9 @@ struct FoodJournalItemView: View {
                     Text(item.name)
                         .bold()
                         .font(.system(size: 30))
-                    Text("Quantity: "+item.quantity.description + " " + item.unit.description)
+                    Text("Quantity: "+UnitConverter.displayQuantity(item.quantity) + " " + item.unit.description)
                     if let grams = item.consumedGrams {
-                        Text("Weight: \(grams.formatted(.number.precision(.fractionLength(0...2)))) g")
+                        Text("Weight: \(UnitConverter.displayQuantity(grams)) g")
                     }
                     if item.usesEstimatedWeight == true {
                         Text("Older entry: portion weight is estimated.")
