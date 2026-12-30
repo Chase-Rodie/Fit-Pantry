@@ -130,6 +130,29 @@ My primary contributions included:
 
 ---
 
+## Food catalog caching
+
+Ordinary food-name searches in the pantry and food journal share a local
+reference catalog. After the first complete Firestore download, the snapshot
+is cached in memory and in the app's caches directory for up to 24 hours (an
+empty catalog is cached for just one minute). It is scoped to the Firebase app
+and signed-in account. A fresh disk snapshot survives normal app restarts and
+avoids a new full collection read, unless iOS removes the cached file. Only the
+shared food reference records are cached here; pantry, meal logs, profiles,
+and HealthKit data are not included.
+
+A refresh uses a server-only Firestore query so a potentially incomplete
+offline SDK cache is not saved as the complete catalog. If a refresh is
+needed but cannot reach Firestore, search can be retried when online.
+Developer changes to the shared catalog may take up to 24 hours to appear
+in ordinary name search. Nutrient comparison queries, individual food
+detail lookups, and personal data operations are unchanged and may still
+read Firestore.
+
+In a Debug build, look for `Fit Pantry food catalog: server download`,
+`disk cache hit`, or `memory cache hit` in the Xcode console alongside the number
+of catalog records. Only a server download requests the entire catalog.
+
 ## Notes
 
 The Firebase configuration file has been removed from this public repository. To run the application, create your own Firebase project and add your own configuration.

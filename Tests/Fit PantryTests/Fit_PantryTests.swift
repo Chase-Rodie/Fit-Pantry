@@ -95,6 +95,65 @@ final class Capstone_ProjectTests: XCTestCase {
     }
 
 
+    func testFoodCatalogDiskCacheSurvivesNewInstance() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let scope = FoodCatalogDiskCache.scope(appID: "test-app", userID: "test-user")
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let foods = [searchFood("first", "Chicken"), searchFood("second", "Rice")]
+        try FoodCatalogDiskCache(directory: directory).save(
+            FoodCatalogSnapshot(scope: scope, fetchedAt: now, foods: foods)
+        )
+        // A new cache instance models a cold app launch.
+        let reopened = FoodCatalogDiskCache(directory: directory)
+        let snapshot = try XCTUnwrap(reopened.loadFresh(scope: scope, now: now.addingTimeInterval(3600)))
+        XCTAssertEqual(snapshot.foods.map(\.id), ["first", "second"])
+        XCTAssertEqual(snapshot.foods.map(\.name), ["Chicken", "Rice"])
+        XCTAssertEqual(snapshot.foods[0].protein, 20)
+        XCTAssertNil(reopened.loadFresh(scope: scope, now: now.addingTimeInterval(24 * 60 * 60)))
+        XCTAssertNil(reopened.loadFresh(scope: scope, now: now.addingTimeInterval(-1)))
+    }
+
+    func testFoodCatalogCacheIsScopedAndRejectsCorruption() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = FoodCatalogDiskCache(directory: directory)
+        let owner = FoodCatalogDiskCache.scope(appID: "app-a", userID: "user-a")
+        let otherUser = FoodCatalogDiskCache.scope(appID: "app-a", userID: "user-b")
+        let otherApp = FoodCatalogDiskCache.scope(appID: "app-b", userID: "user-a")
+        let now = Date()
+        let foods = [searchFood("1", "Chicken")]
+        try cache.save(FoodCatalogSnapshot(scope: owner, fetchedAt: now, foods: foods))
+        XCTAssertNotNil(cache.loadFresh(scope: owner, now: now))
+        XCTAssertNil(cache.loadFresh(scope: otherUser, now: now))
+        XCTAssertNil(cache.loadFresh(scope: otherApp, now: now))
+        XCTAssertNil(cache.fileURL(for: "../outside"))
+        try cache.save(FoodCatalogSnapshot(scope: owner, fetchedAt: now, foods: foods, version: 99))
+        XCTAssertNil(cache.loadFresh(scope: owner, now: now))
+        let file = try XCTUnwrap(cache.fileURL(for: owner))
+        try Data("corrupt snapshot".utf8).write(to: file, options: [.atomic])
+        XCTAssertNil(cache.loadFresh(scope: owner, now: now))
+    }
+
+    func testEmptyFoodCatalogExpiresQuickly() {
+        let snapshot = FoodCatalogSnapshot(scope: "test", fetchedAt: Date(timeIntervalSince1970: 100), foods: [])
+        XCTAssertTrue(snapshot.isFresh(for: "test", now: Date(timeIntervalSince1970: 159)))
+        XCTAssertFalse(snapshot.isFresh(for: "test", now: Date(timeIntervalSince1970: 160)))
+    }
+
+    func testNutritionDetailsDisplayWithoutTrailingZeros() {
+        let locale = Locale(identifier: "en_US_POSIX")
+        XCTAssertEqual(NutritionDetailDisplay.amount(79.0, unit: "kcal", locale: locale), "79 kcal")
+        XCTAssertEqual(NutritionDetailDisplay.amount(16.79, unit: "g", locale: locale), "16.79 g")
+        XCTAssertEqual(NutritionDetailDisplay.amount(0.39, unit: "g", locale: locale), "0.39 g")
+        XCTAssertEqual(NutritionDetailDisplay.amount(0.10, unit: "g", locale: locale), "0.1 g")
+        XCTAssertEqual(NutritionDetailDisplay.amount(0, unit: "g", locale: locale), "0 g")
+        XCTAssertEqual(NutritionDetailDisplay.amount(0.002, unit: "g", locale: locale), "<0.01 g")
+        XCTAssertEqual(NutritionDetailDisplay.amount(nil, unit: "g", locale: locale), "—")
+        XCTAssertEqual(NutritionDetailDisplay.amount(-1, unit: "g", locale: locale), "—")
+        XCTAssertEqual(NutritionDetailDisplay.amount(.nan, unit: "g", locale: locale), "—")
+    }
+
     func testWeightConversions() throws {
         XCTAssertEqual(try XCTUnwrap(UnitConverter.convert(amount: 1, from: "kg", to: "g")), 1000, accuracy: 0.000001)
         XCTAssertEqual(try XCTUnwrap(UnitConverter.convert(amount: 1, from: "oz", to: "g")), 28.349523125, accuracy: 0.000001)

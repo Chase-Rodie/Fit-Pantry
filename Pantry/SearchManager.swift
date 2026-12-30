@@ -7,6 +7,9 @@
    
 import Foundation
 import FirebaseFirestore
+import FirebaseCore
+import FirebaseAuth
+import CryptoKit
 import Combine
 
 @MainActor
@@ -30,12 +33,11 @@ class SearchManager: ObservableObject {
     private var pendingSearch: DispatchWorkItem?
     private var searchID = UUID()
 
-    // The shared Food collection is reused by both food-entry screens.
-    // Keep the catalog only in memory and refresh after five minutes.
-    private static var cachedCatalog: [Food]?
-    private static var catalogFetchedAt: Date?
-    private static let catalogLifetime: TimeInterval = 5 * 60
-    private static var catalogWaiters: [(Result<[Food], Error>) -> Void] = []
+    // A full reference catalog is expensive to download. Reuse memory and
+    // a versioned 24-hour disk snapshot across launches and both entry views.
+    private typealias CatalogCompletion = (Result<[Food], Error>) -> Void
+    private static var cachedCatalog: FoodCatalogSnapshot?
+    private static var catalogWaiters: [String: [CatalogCompletion]] = [:]
     
     // Reserved keywords
     let CAL_KEY = "CALORIES"
@@ -129,60 +131,125 @@ class SearchManager: ObservableObject {
         FoodSearchRanking.ranked(items, query: query)
     }
 
-    func getItemByName(searchQuery: String, completion: @escaping (Result<[Food], Error>) -> Void) {
-        if let catalog = Self.cachedCatalog,
-           let fetchedAt = Self.catalogFetchedAt,
-           Date().timeIntervalSince(fetchedAt) < Self.catalogLifetime {
-            completion(.success(catalog))
+    private static func catalogScope() -> String? {
+        guard let appID = FirebaseApp.app()?.options.googleAppID,
+              let userID = Auth.auth().currentUser?.uid else { return nil }
+        return FoodCatalogDiskCache.scope(appID: appID, userID: userID)
+    }
+
+    private static func catalogError(_ message: String) -> NSError {
+        NSError(domain: "FitPantry.FoodCatalog", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: message])
+    }
+
+    private static func logCatalog(_ source: String, count: Int) {
+        #if DEBUG
+        print("Fit Pantry food catalog: \(source) (\(count) foods)")
+        #endif
+    }
+
+    private static func finishCatalogLoad(
+        scope: String,
+        result: Result<FoodCatalogSnapshot, Error>,
+        source: String
+    ) {
+        let waiters = catalogWaiters.removeValue(forKey: scope) ?? []
+        // An account change during a download must not surface the old
+        // account's catalog in the newly authenticated account.
+        guard catalogScope() == scope else {
+            let error = catalogError("Sign in again to search for food.")
+            waiters.forEach { $0(.failure(error)) }
             return
         }
 
-        // If another search is already downloading the catalog, join that
-        // request rather than starting another full collection read.
-        Self.catalogWaiters.append(completion)
-        guard Self.catalogWaiters.count == 1 else { return }
+        switch result {
+        case .success(let snapshot):
+            cachedCatalog = snapshot
+            logCatalog(source, count: snapshot.foods.count)
+            waiters.forEach { $0(.success(snapshot.foods)) }
+        case .failure(let error):
+            waiters.forEach { $0(.failure(error)) }
+        }
+    }
 
-        db.collection(dbName)
-            .getDocuments { snapshot, error in
-                let result: Result<[Food], Error>
-                if let error = error {
-                    result = .failure(error)
-                } else if let snapshot = snapshot {
-                    let fetchedItems: [Food] = snapshot.documents.compactMap { d in
-                        let calories = (d["Calories"] as? Double ?? 0.0)
-                        let fat = (d["Fat (g)"] as? Double ?? 0.0)
-                        let carbohydrates = (d["Carbohydrate (g)"] as? Double ?? 0.0)
-                        let protein = (d["Protein (g)"] as? Double ?? 0.0)
-                        
-                        let food = Food(
-                            id: d.documentID,
-                            name: d["name"] as? String ?? "",
-                            foodGroup: d["Food Group"] as? String ?? "",
-                            food_id: d["ID"] as? Int32 ?? 0,
-                            calories: calories,
-                            fat: fat,
-                            carbohydrates: carbohydrates,
-                            protein: protein,
-                            suitableFor: d["suitableFor"] as? [String] ?? []
-                        )
-                        return food
-                    }
-                    result = .success(fetchedItems)
-                } else {
-                    result = .success([])
-                }
+    func getItemByName(searchQuery: String, completion: @escaping (Result<[Food], Error>) -> Void) {
+        guard let scope = Self.catalogScope() else {
+            completion(.failure(Self.catalogError("Sign in before searching for food.")))
+            return
+        }
+        if let snapshot = Self.cachedCatalog, snapshot.isFresh(for: scope) {
+            Self.logCatalog("memory cache hit", count: snapshot.foods.count)
+            completion(.success(snapshot.foods))
+            return
+        }
 
-                DispatchQueue.main.async {
-                    if case .success(let catalog) = result {
-                        Self.cachedCatalog = catalog
-                        Self.catalogFetchedAt = Date()
-                    }
+        // Coalesce disk loads and server downloads independently for each
+        // account so simultaneous pantry and journal searches share one load.
+        Self.catalogWaiters[scope, default: []].append(completion)
+        guard Self.catalogWaiters[scope]?.count == 1 else { return }
 
-                    let waiters = Self.catalogWaiters
-                    Self.catalogWaiters.removeAll()
-                    waiters.forEach { $0(result) }
+        let diskCache = FoodCatalogDiskCache.standard
+        Task { @MainActor in
+            if let diskCache {
+                let diskSnapshot = await Task.detached(priority: .utility) {
+                    diskCache.loadFresh(scope: scope)
+                }.value
+                if let diskSnapshot {
+                    Self.finishCatalogLoad(scope: scope, result: .success(diskSnapshot), source: "disk cache hit")
+                    return
                 }
             }
+            guard Self.catalogScope() == scope else {
+                Self.finishCatalogLoad(scope: scope, result: .failure(Self.catalogError("Sign in again to search for food.")), source: "account changed")
+                return
+            }
+            do {
+                // Source.server is intentional: an SDK offline cache can
+                // contain only a subset of the collection. Never stamp a
+                // potentially incomplete cached query as a fresh catalog.
+                let response = try await db.collection(dbName).getDocuments(source: .server)
+                let foods = response.documents.map { document -> Food in
+                    func number(_ field: String) -> Double {
+                        let value = document[field] as? Double ?? 0
+                        return value.isFinite ? value : 0
+                    }
+                    return Food(
+                        id: document.documentID,
+                        name: document["name"] as? String ?? "",
+                        foodGroup: document["Food Group"] as? String ?? "",
+                        food_id: document["ID"] as? Int32 ?? 0,
+                        calories: number("Calories"),
+                        fat: number("Fat (g)"),
+                        carbohydrates: number("Carbohydrate (g)"),
+                        protein: number("Protein (g)"),
+                        suitableFor: document["suitableFor"] as? [String] ?? []
+                    )
+                }
+                guard Self.catalogScope() == scope else {
+                    Self.finishCatalogLoad(scope: scope, result: .failure(Self.catalogError("Sign in again to search for food.")), source: "account changed")
+                    return
+                }
+                let snapshot = FoodCatalogSnapshot(scope: scope, fetchedAt: Date(), foods: foods)
+                if let diskCache {
+                    let saved = await Task.detached(priority: .utility) {
+                        do {
+                            try diskCache.save(snapshot)
+                            return true
+                        } catch {
+                            return false
+                        }
+                    }.value
+                    if !saved {
+                        #if DEBUG
+                        print("Fit Pantry food catalog: disk save failed; using memory cache")
+                        #endif
+                    }
+                }
+                Self.finishCatalogLoad(scope: scope, result: .success(snapshot), source: "server download")
+            } catch {
+                Self.finishCatalogLoad(scope: scope, result: .failure(error), source: "server error")
+            }
+        }
     }
 
     func getItemGreater(field: String, searchQuery: Double, completion: @escaping (Result<[Food], Error>) -> Void) {
@@ -295,6 +362,78 @@ class SearchManager: ObservableObject {
         let firstCharacter = String(string.prefix(1))
         let remainingString = String(string.dropFirst())
         return (firstCharacter, remainingString)
+    }
+}
+
+// The reference catalog is shared between the two entry screens. Store a
+// versioned, complete server snapshot, never user inventory or meal records.
+struct FoodCatalogSnapshot: Codable, Sendable {
+    static let schemaVersion = 1
+    static let lifetime: TimeInterval = 24 * 60 * 60
+
+    let version: Int
+    let scope: String
+    let fetchedAt: Date
+    let foods: [Food]
+
+    init(scope: String, fetchedAt: Date, foods: [Food], version: Int = FoodCatalogSnapshot.schemaVersion) {
+        self.version = version
+        self.scope = scope
+        self.fetchedAt = fetchedAt
+        self.foods = foods
+    }
+
+    func isFresh(for scope: String, now: Date = Date()) -> Bool {
+        let age = now.timeIntervalSince(fetchedAt)
+        // An intentionally empty catalog should not hide newly imported food
+        // for a full day. Never treat a future timestamp as fresh.
+        let maxAge = foods.isEmpty ? 60 : Self.lifetime
+        return version == Self.schemaVersion && self.scope == scope &&
+            age >= 0 && age < maxAge
+    }
+}
+
+struct FoodCatalogDiskCache: Sendable {
+    let directory: URL
+
+    static var standard: FoodCatalogDiskCache? {
+        guard let root = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return FoodCatalogDiskCache(directory: root.appendingPathComponent("FitPantryFoodCatalog", isDirectory: true))
+    }
+
+    // Isolate caches across Firebase apps/accounts without storing an email or
+    // raw Firebase UID. Only the hash and reference food records go on disk.
+    static func scope(appID: String, userID: String) -> String {
+        let identity = Data("\(appID.utf8.count):\(appID)\(userID)".utf8)
+        return SHA256.hash(data: identity).map { String(format: "%02x", $0) }.joined()
+    }
+
+    func fileURL(for scope: String) -> URL? {
+        guard scope.count == 64, scope.allSatisfy({ "0123456789abcdef".contains($0) }) else {
+            return nil
+        }
+        return directory.appendingPathComponent("catalog-\(scope).json")
+    }
+
+    func loadFresh(scope: String, now: Date = Date()) -> FoodCatalogSnapshot? {
+        guard let url = fileURL(for: scope),
+              let data = try? Data(contentsOf: url),
+              let snapshot = try? JSONDecoder().decode(FoodCatalogSnapshot.self, from: data),
+              snapshot.isFresh(for: scope, now: now) else {
+            return nil
+        }
+        return snapshot
+    }
+
+    func save(_ snapshot: FoodCatalogSnapshot) throws {
+        guard let url = fileURL(for: snapshot.scope) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let data = try JSONEncoder().encode(snapshot)
+        try data.write(to: url, options: [.atomic])
     }
 }
 
