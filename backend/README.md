@@ -1,0 +1,53 @@
+# Local recipe backend
+
+This development-only Python service connects Fit Pantry in the Xcode iOS simulator to the OpenAI Responses API. It uses Python 3's standard library: no dependencies to install.
+
+## First test without an API key
+
+From the repository root on your Mac:
+
+```sh
+python3 backend/server.py --mock
+```
+
+Keep that terminal running. In another terminal, optionally check:
+
+```sh
+curl http://127.0.0.1:42647/health
+curl -sS http://127.0.0.1:42647/generate-recipe \
+  -H 'Content-Type: application/json' \
+  -d '{"ingredients":["chicken","rice"]}'
+```
+
+Build and run the app in the simulator, select ingredients in Meal Planning, and tap Generate Recipe. The result should start with "Mock connectivity check" and list the selected ingredients. Mock results are not recipes and cannot be saved from the generated recipe screen. Regenerate should work. No paid API calls are made in mock mode.
+
+## Generate a real recipe
+
+1. Stop the mock backend with Ctrl+C.
+2. Create a new project API key in the [OpenAI API dashboard](https://platform.openai.com/api-keys) if you do not already have one. API usage is billed separately from a ChatGPT subscription.
+3. Run:
+
+```sh
+python3 backend/server.py
+```
+
+4. Enter your API key at the hidden terminal prompt (or provide it in the server's `OPENAI_API_KEY` environment variable securely). Do not put the key in Swift, GitHub, shell commands/history, screenshots, or chat.
+5. Keep the backend running while testing the simulator. Select ingredients and generate a recipe. Check that the Save Recipe button works only after a successful response.
+
+The default model is `gpt-6-luna`. Override it with `FIT_PANTRY_MODEL` if needed. See [OpenAI pricing](https://platform.openai.com/docs/pricing) for current rates. The service sends only ingredient names, limits input and output, permits one generation at a time and eight generations per minute, and does not retry paid requests automatically. These local limits are not a billing cap.
+
+The service uses `store: false` for Responses API storage. This does not guarantee zero retention; normal [API data handling](https://platform.openai.com/docs/guides/your-data) still applies. No user profile, HealthKit data, pantry quantities or journal history are sent by this integration.
+
+## Run tests
+
+```sh
+python3 -m unittest discover -s backend -v
+```
+
+Tests run against a mock service and fake OpenAI transport, without real API calls or an API key.
+
+## Scope
+
+The server binds to IPv4 loopback only on port 42647. The app's default connection is enabled only in the iOS simulator. If a physical iPhone requires support later, use an authenticated HTTPS backend with verified Firebase identity, per-user quotas and secure server-side secrets. Do not expose this development server to the public internet or change the bind address to 0.0.0.0. It does not authenticate other native processes on your Mac. Stop it when finished.
+
+If connection fails, verify the server is still running and that the app is running in the simulator. If a recipe request fails, the app should display the service's error message. Restarting the server in mock mode can help distinguish connectivity issues from OpenAI account or API errors.

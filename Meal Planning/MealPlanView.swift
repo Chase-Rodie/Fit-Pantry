@@ -454,184 +454,161 @@ struct MealPlanView: View {
 struct MealGenerationView: View {
     var selectedMeals: Set<MealPlanner>
     @Environment(\.dismiss) var dismiss
-    @State private var foodAliases: [FoodAlias] = []
-    @State private var recipe: String = "Generating your recipe..."
-    
+    @State private var recipe: String?
+    @State private var generationError: String?
+    @State private var saveError: String?
+    @State private var isGenerating = false
+    @State private var isSaving = false
+    @State private var didStart = false
     @State private var showSaveConfirmation = false
+    @State private var recipeSaved = false
+
+    private var ingredients: [String] {
+        var seen = Set<String>()
+        return selectedMeals.map { $0.name.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .sorted()
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+    }
+
+    private var canSave: Bool {
+        guard let recipe else { return false }
+        return !recipe.hasPrefix("Mock connectivity check") &&
+            !isGenerating && !isSaving && !recipeSaved
+    }
 
     var body: some View {
         NavigationView {
-                ZStack {
-                    // Background scrollable content
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 16) {
-                            
-                            // Recipe currently displayed as plain text from AI
-                            Text(recipe)
- 
-                            Text("⚠️ Disclaimer ⚠️")
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text("Only selected ingredient names are sent to the recipe service.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    if isGenerating {
+                        ProgressView("Generating your recipe...")
+                    } else if let generationError {
+                        Text(generationError)
+                            .foregroundStyle(.red)
+                    } else if let recipe {
+                        Text(recipe)
+                        if !recipe.hasPrefix("Mock connectivity check") {
+                            Text("AI-generated recipe")
                                 .font(.headline)
-                                .padding(.top)
-                            Text("These recipes are generated using AI and are for informational purposes only. Please use your best judgment when preparing and consuming meals. Always ensure ingredients are safe to eat, properly cooked, and that any allergies or dietary restrictions are considered. FitPantry is not responsible for any adverse effects resulting from the use of AI-generated content.")
-                            // Makes space above the fixed button
-                            Spacer(minLength: 80)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                    }
-
-                    // Fixed bottom buttons with solid background
-                    VStack(spacing: 0) {
-                        Spacer()
-
-                        ZStack {
-                            // Background layer (solid white)
-                            Rectangle()
-                                .fill(Color.white)
-                                .frame(height: 80)
-                                .shadow(radius: 5)
-
-                            // Button row
-                            HStack(spacing: 16) {
-                                Button(action: {
-                                    saveRecipe()
-                                }) {
-                                    Text("Save Recipe")
-                                        .font(.headline)
-                                        .padding()
-                                        .frame(maxWidth: .infinity)
-                                        .background(Color.navy)
-                                        .foregroundColor(.white)
-                                        .cornerRadius(10)
-                                }
-                                .alert(isPresented: $showSaveConfirmation) {
-                                    Alert(
-                                        title: Text("Recipe Saved!"),
-                                        dismissButton: .default(Text("OK"))
-                                    )
-                                }
-
-
-                                Button(action: {
-                                    generate()
-                                }) {
-                                    Text("Regenerate")
-                                        .font(.headline)
-                                        .padding()
-                                        .frame(maxWidth: .infinity)
-                                        .background(Color("BackgroundColor"))
-                                        .foregroundColor(.white)
-                                        .cornerRadius(10)
-                                }
-                            }
-                            .padding(.horizontal)
+                            Text("Check ingredient amounts, allergies, and safe cooking temperatures before preparing this recipe.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
                         }
                     }
 
+                    if let saveError {
+                        Text(saveError)
+                            .foregroundStyle(.red)
+                    }
                 }
-            
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+            }
+            .safeAreaInset(edge: .bottom) {
+                HStack(spacing: 16) {
+                    Button {
+                        Task { await saveRecipe() }
+                    } label: {
+                        Text(isSaving ? "Saving..." : recipeSaved ? "Saved" : "Save Recipe")
+                            .font(.headline)
+                            .padding()
+                            .frame(maxWidth: .infinity)
+                            .background(Color.navy)
+                            .foregroundColor(.white)
+                            .cornerRadius(10)
+                            .opacity(canSave ? 1 : 0.5)
+                    }
+                    .disabled(!canSave)
+
+                    Button {
+                        Task { await generate() }
+                    } label: {
+                        Text(isGenerating ? "Generating..." : "Regenerate")
+                            .font(.headline)
+                            .padding()
+                            .frame(maxWidth: .infinity)
+                            .background(Color("BackgroundColor"))
+                            .foregroundColor(.white)
+                            .cornerRadius(10)
+                            .opacity(isGenerating || isSaving ? 0.5 : 1)
+                    }
+                    .disabled(isGenerating || isSaving)
+                }
+                .padding()
+                .background(.regularMaterial)
+            }
             .navigationTitle("Generated Recipe")
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
-                    Button("Back") {
-                        dismiss()
-                    }
+                    Button("Back") { dismiss() }
                 }
             }
-            .onAppear {
-                fetchAliasesAndGenerate()
+            .alert("Recipe Saved!", isPresented: $showSaveConfirmation) {
+                Button("OK", role: .cancel) {}
+            }
+            .task {
+                guard !didStart else { return }
+                didStart = true
+                await generate()
             }
         }
     }
-    
-    // Used with Legacy AI and is no longer implemented
-    func fetchAliasesAndGenerate() {
-        let db = Firestore.firestore()
-        let foodIDs = selectedMeals.map { $0.foodID }
-        var fetchedAliases: [FoodAlias] = []
-        let group = DispatchGroup()
 
-        for id in foodIDs {
-            group.enter()
-            db.collection("Food").document(id).getDocument { docSnapshot, error in
-                defer { group.leave() }
-
-                if let doc = docSnapshot, let data = doc.data() {
-                    let alias = data["alias"] as? String ?? "Unknown Alias"
-                    let name = data["name"] as? String ?? "Unknown Name"
-                    let food = FoodAlias(id: id, alias: alias, name: name)
-                    if !(alias == "prepared_na") {
-                        fetchedAliases.append(food)
-                    }
-                } else {
-                    let food = FoodAlias(id: id, alias: "Unknown Alias", name: "Unknown Name")
-                    fetchedAliases.append(food)
-                }
-            }
-        }
-
-        group.notify(queue: .main) {
-            self.foodAliases = fetchedAliases
-            generate()
+    @MainActor
+    private func generate() async {
+        guard !isGenerating && !isSaving else { return }
+        isGenerating = true
+        recipe = nil
+        generationError = nil
+        saveError = nil
+        recipeSaved = false
+        defer { isGenerating = false }
+        do {
+            let result = try await MealGenAPI().generateRecipe(ingredients: ingredients)
+            guard !Task.isCancelled else { return }
+            recipe = result
+        } catch {
+            guard !Task.isCancelled else { return }
+            generationError = error.localizedDescription
         }
     }
-    
-    // Makes API call to generate recipe
-    func generate() {
-        //let ingredients = foodAliases.map { $0.alias }
-        let ingredients = foodAliases
-            .map { $0.name }
-            .filter { !$0.isEmpty }
-        
-        recipe = "Generating your recipe..."
-        
-        Task { @MainActor in
-            do {
-                recipe = try await MealGenAPI()
-                    .generateRecipe(ingredients: ingredients)
-            } catch {
-                recipe = error.localizedDescription
-            }
-        }
-    }
-    
-    // Save's recipe to users saved recipes in Firestore
-    func saveRecipe() {
+
+    @MainActor
+    private func saveRecipe() async {
+        guard canSave, let recipe else { return }
         guard let userID = Auth.auth().currentUser?.uid else {
-            print("User not authenticated")
+            saveError = "Sign in before saving a recipe."
             return
         }
-        
-        let db = Firestore.firestore()
-        let docRef = db.collection("users")
-            .document(userID)
-            .collection("SavedRecipes")
-            .document()
-        
-        // Get title from recipe
-        let title = recipe.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Untitled Recipe"
-        
-        // Remove the title line and trim whitespace/newlines
+
+        isSaving = true
+        saveError = nil
+        defer { isSaving = false }
         let lines = recipe.components(separatedBy: .newlines)
-        let cleanedRecipeText = lines
-            .dropFirst() // drops the first line regardless
-            .joined(separator: "\n")
+        let title = lines.first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Untitled Recipe"
+        let cleanedRecipeText = lines.dropFirst().joined(separator: "\n")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let recipeData: [String: Any] = [
             "title": title,
             "recipeText": cleanedRecipeText,
-            "ingredients": foodAliases.map { $0.name },
+            "ingredients": ingredients,
             "timestamp": Timestamp(date: Date())
         ]
 
-        docRef.setData(recipeData) { error in
-            if let error = error {
-                print("Error saving recipe: \(error.localizedDescription)")
-            } else {
-                print("Recipe saved successfully!")
-                showSaveConfirmation = true
-            }
+        do {
+            try await Firestore.firestore().collection("users")
+                .document(userID)
+                .collection("SavedRecipes")
+                .document()
+                .setData(recipeData)
+            recipeSaved = true
+            showSaveConfirmation = true
+        } catch {
+            saveError = "Could not save the recipe. Please try again."
         }
     }
 }

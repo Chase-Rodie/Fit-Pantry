@@ -14,3 +14,10 @@ Old_AI_Model/
 
 # Firebase local configuration
 GoogleService-Info.plist
+
+# Local backend environment and Python artifacts
+.env
+.env.*
+.venv/
+__pycache__/
+*.pyc

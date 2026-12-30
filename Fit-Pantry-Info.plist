@@ -19,6 +19,8 @@
 	<string>960961808553-lnmj4amdub4860h81pt9fopj57r9lai0.apps.googleusercontent.com</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
 		<key>NSExceptionDomains</key>
 		<dict>
 			<key>172.127.24.215</key>

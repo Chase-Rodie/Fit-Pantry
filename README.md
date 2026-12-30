@@ -126,6 +126,7 @@ My primary contributions included:
 3. Add your own `GoogleService-Info.plist`.
 4. Configure a Firebase project.
 5. Build and run on iOS.
+6. For AI recipe generation in the simulator, start the [local recipe backend](backend/README.md).
 
 ---
 

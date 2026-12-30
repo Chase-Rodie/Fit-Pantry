@@ -24,6 +24,10 @@ struct RecipeGeneratorView: View {
                 .textFieldStyle(RoundedBorderTextFieldStyle())
                 .padding()
             
+            Text("Only the ingredients you enter are sent to the recipe service.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+
             Button(action: fetchRecipe) {
                 Text(isLoading ? "Generating..." : "Generate Recipe")
                     .frame(maxWidth: .infinity)
@@ -32,7 +36,7 @@ struct RecipeGeneratorView: View {
                     .foregroundColor(.white)
                     .cornerRadius(10)
             }
-            .disabled(isLoading)
+            .disabled(isLoading || ingredients.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             .padding()
             
             ScrollView {
@@ -76,7 +80,7 @@ struct RecipeGeneratorView: View {
             } catch {
                 await MainActor.run {
                     recipe =
-                    "Failed to generate recipe:\(error.localizedDescription)"
+                    "Failed to generate recipe: \(error.localizedDescription)"
                     isLoading = false
                 }
             }
