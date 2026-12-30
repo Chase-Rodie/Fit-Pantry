@@ -20,16 +20,15 @@ struct FoodJournalAddItemView: View {
     // Temp variable - is later converted to numerical value
     @State private var amountStr: String = ""
     // The amount the of the food the user ate
-    @State private var amountDbl: Double = 0
+    @State private var portionGramsStr = ""
     // Error message for invalid queries
     @State private var errorMessage: String? = nil
     
     // Variables to control popups
     @State private var showSheet = false
-    @State private var showError = false
+    @State private var isSaving = false
     
     @State private var selectedUnit: String = "g"
-    let unitTypes = ["g", "oz", "cup", "tbsp", "tsp", "slice", "can", "loaf", "lbs", "kg", "ml", "L", "gal"]
 
     
     // Search Mangager Object to handle queries
@@ -122,7 +121,7 @@ struct FoodJournalAddItemView: View {
             // when item is selected
             .sheet(isPresented: $showSheet) {
                 VStack {
-                    Text("Amount eaten?")
+                    Text(selectedItem?.name ?? "Amount eaten")
                             .font(.headline)
                             .padding(.bottom)
 
@@ -134,17 +133,26 @@ struct FoodJournalAddItemView: View {
                                 .frame(maxWidth: .infinity)
 
                             // Unit Picker
-                            Picker("Unit", selection: $selectedUnit) {
-                                ForEach(unitTypes, id: \.self) { unit in
-                                    Text(unit).tag(unit)
+                            FoodUnitPicker(selection: $selectedUnit)
+                                .onChange(of: selectedUnit) { _, newUnit in
+                                    amountStr = UnitConverter.countUnits.contains(newUnit) ? "1" : ""
+                                    portionGramsStr = ""
+                                    errorMessage = nil
                                 }
-                            }
-                            .pickerStyle(MenuPickerStyle())
-                            .frame(width: 100) // You can adjust this width as needed
                         }
                         .padding(.horizontal)
 
-                    
+                    if !UnitConverter.isWeight(selectedUnit) {
+                        TextField("Total weight eaten (g)", text: $portionGramsStr)
+                            .keyboardType(.decimalPad)
+                            .textFieldStyle(.roundedBorder)
+                            .padding(.horizontal)
+                        Text("Use the total weight from a scale or the package label. Portion weights vary by food.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal)
+                    }
+
                     if let errorMessage = errorMessage {
                         Text(errorMessage)
                             .foregroundColor(.red)
@@ -154,9 +162,10 @@ struct FoodJournalAddItemView: View {
                     // Show buttons at bottom
                     HStack {
                         // Submit Button
-                        Button("Submit") {
+                        Button(isSaving ? "Saving…" : "Log food") {
                             submitAmount()
                         }
+                        .disabled(isSaving)
                         .padding()
                         .foregroundColor(.blue)
                         
@@ -168,83 +177,45 @@ struct FoodJournalAddItemView: View {
                             // Get rid of popup without commiting changes
                             showSheet = false
                         }
+                        .disabled(isSaving)
                         .padding()
                     }
                     .padding()
                 }
                 .padding()
                 .foregroundColor(.black)
+                .interactiveDismissDisabled(isSaving)
             } // End .sheet popup entry
             
-            .sheet(isPresented: $showError) {
-                VStack {
-                    // Text to display
-                    Text("ERROR")
-                        .foregroundColor(.red)
-                        .padding()
-                    
-                    Text("\(errorMessage ?? "")")
-                        .foregroundColor(.black)
-                        .padding()
-                    
-                    Button("Okay") {
-                        showError = false
-                    }
-                }
-            } 
         }
-        
-        // Function for what happens when a food is selected
-        private func selectFood(_ item: Food) {
-            // Debug message
-            //print("Item tapped: \(item.id)")
-            
-            // Get Food that was selected
-            selectedItem = item
-            
-            // Reset Values
-            amountStr = ""
-            amountDbl = 0.0
-            errorMessage = nil
-            
-            // Display popup menu
-            showSheet = true
+
+    private func selectFood(_ item: Food) {
+        selectedItem = item
+        selectedUnit = UnitConverter.suggestedUnit(for: item.name)
+        amountStr = UnitConverter.countUnits.contains(selectedUnit) ? "1" : ""
+        portionGramsStr = ""
+        errorMessage = nil
+        showSheet = true
+    }
+
+    private func submitAmount() {
+        guard !isSaving, let item = selectedItem else { return }
+        guard let amount = UnitConverter.quantity(from: amountStr) else {
+            errorMessage = "Enter a quantity greater than zero."
+            return
         }
-        
-    
-        // Get amount and validate for entry into database
-        private func submitAmount() {
-            
-            // Ensure a valid item has been selected
-            guard let selectedItem = selectedItem else {
-                return
-            }
-            
-            if let value = Double(amountStr) {
-                // Set amount to value if numerical
-                amountDbl = value
-                
-                // Debug print
-                print("Entered value for \(selectedItem.name): \(amountDbl)")
-                
-                // Valid value add food to database
-                addFood(item: selectedItem, value: value, mealName: mealName)
-                
-            } else {
-                // Conversion to numerical value failed
-                // Display error message
-                errorMessage = "Please enter a valid number"
-                print("\(errorMessage ?? "")")
-                showError = true
-            }
-            
-            // Close any popups and return to search view
-            showError = false
-            showSheet = false
+        guard let grams = UnitConverter.consumedGrams(
+            amount: amount, unit: selectedUnit,
+            portionGrams: UnitConverter.quantity(from: portionGramsStr)
+        ) else {
+            errorMessage = "Enter the total weight eaten in grams."
+            return
         }
-    
+        addFood(item: item, value: amount, grams: grams, mealName: mealName)
+    }
+
     // Add Food to the food Log and have it displayed in the Journal
-    private func addFood(item: Food, value: Double, mealName: String) {
+    private func addFood(item: Food, value: Double, grams: Double, mealName: String) {
         guard let userID = Auth.auth().currentUser?.uid else {
             self.errorMessage = "User not authenticated"
             return
@@ -267,10 +238,25 @@ struct FoodJournalAddItemView: View {
             "foodID": String(item.food_id),
             "amount": value,
             "name": item.name,
-            "consumed_unit": selectedUnit
+            "consumed_unit": selectedUnit,
+            "consumed_grams": grams,
+            "foodDocID": item.id,
+            "calories": item.calories,
+            "protein": item.protein,
+            "carbs": item.carbohydrates,
+            "fat": item.fat
         ]
 
+        isSaving = true
+        errorMessage = nil
         docRef.getDocument { snapshot, error in
+            if let error = error {
+                DispatchQueue.main.async {
+                    isSaving = false
+                    errorMessage = "Couldn't read the meal log: \(error.localizedDescription)"
+                }
+                return
+            }
             var mealArray = [[String: Any]]()
 
             if let snapshot = snapshot, snapshot.exists {
@@ -285,13 +271,14 @@ struct FoodJournalAddItemView: View {
 
             // Use setData with merge to create or update the mealName field
             docRef.setData([mealName: mealArray], merge: true) { error in
-                if let error = error {
-                    print("Error writing document: \(error.localizedDescription)")
-                } else {
-                    DispatchQueue.main.async {
+                DispatchQueue.main.async {
+                    isSaving = false
+                    if let error = error {
+                        errorMessage = "Couldn't log food: \(error.localizedDescription)"
+                    } else {
+                        showSheet = false
                         viewModel.fetchFoodEntries(mealName: mealName, for: selectedDate)
                     }
-                    print("Food item added successfully!")
                 }
             }
         }

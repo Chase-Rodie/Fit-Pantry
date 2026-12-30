@@ -41,6 +41,18 @@ struct MealPlanner: Identifiable, Hashable, Equatable {
     var unit: String?
     var consumedUnit: String? = nil
     var actualConsumedPantryAmount: Double? = nil
+    var consumedGrams: Double? = nil
+
+    var nutritionWeight: Double? {
+        let amount = consumedAmount ?? 0
+        let unit = consumedUnit ?? "g"
+        return UnitConverter.consumedGrams(amount: amount, unit: unit, portionGrams: consumedGrams)
+            ?? UnitConverter.legacyEstimatedGrams(amount: amount, unit: unit)
+    }
+
+    var usesEstimatedWeight: Bool {
+        consumedGrams == nil && !UnitConverter.isWeight(consumedUnit ?? "g")
+    }
     
     static func == (lhs: MealPlanner, rhs: MealPlanner) -> Bool {
         return lhs.id == rhs.id

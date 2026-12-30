@@ -42,6 +42,8 @@ struct FoodJournalItem: Identifiable, Decodable, Encodable {
     var suitableFor: [String]
     var quantity: Double
     var unit: String
+    var consumedGrams: Double? = nil
+    var usesEstimatedWeight: Bool? = nil
 }
 
 struct DailyTargets {

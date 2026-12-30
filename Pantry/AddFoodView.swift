@@ -20,13 +20,12 @@ struct AddFoodView: View {
     // Temp variable - is later converted to numerical value
     @State private var amountStr: String = ""
     // The amount the of the food the user has on hand
-    @State private var amountDbl: Double = 0
     // Error message for invalid queries
     @State private var errorMessage: String? = nil
     
     // Variables to control popups
     @State private var showSheet = false
-    @State private var showError = false
+    @State private var isSaving = false
     @State private var selectedUnit: String = "g"
     
     // Search Mangager Object to handle queries
@@ -120,7 +119,7 @@ struct AddFoodView: View {
         .sheet(isPresented: $showSheet) {
             VStack {
                 // Text to display
-                Text("Amount on hand?")
+                Text(selectedItem?.name ?? "Amount on hand")
                     .font(.headline)
                     .padding()
                 
@@ -135,13 +134,11 @@ struct AddFoodView: View {
                         .textFieldStyle(RoundedBorderTextFieldStyle())
                         .keyboardType(.decimalPad)
 
-                    Picker("Unit", selection: $selectedUnit) {
-                        ForEach(Array(Units.keys), id: \.self) { unit in
-                            Text(unit).tag(unit)
+                    FoodUnitPicker(selection: $selectedUnit)
+                        .onChange(of: selectedUnit) { _, newUnit in
+                            amountStr = UnitConverter.countUnits.contains(newUnit) ? "1" : ""
+                            errorMessage = nil
                         }
-                    }
-                    .pickerStyle(MenuPickerStyle())
-                    .frame(width: 80)
                 }
                 .padding()
                 
@@ -154,9 +151,10 @@ struct AddFoodView: View {
                 // Show buttons at bottom
                 HStack {
                     // Submit Button
-                    Button("Submit") {
+                    Button(isSaving ? "Saving…" : "Add to pantry") {
                         submitAmount()
                     }
+                    .disabled(isSaving)
                     .padding()
                     .foregroundColor(.blue)
                     
@@ -168,29 +166,15 @@ struct AddFoodView: View {
                         // Get rid of popup without commiting changes
                         showSheet = false
                     }
+                    .disabled(isSaving)
                     .padding()
                 }
                 .padding()
             }
             .padding()
+            .interactiveDismissDisabled(isSaving)
         } // End .sheet popup entry
         
-        .sheet(isPresented: $showError) {
-            VStack {
-                // Text to display
-                Text("ERROR")
-                    .foregroundColor(.red)
-                    .padding()
-                
-                Text("\(errorMessage ?? "")")
-                    .foregroundColor(.black)
-                    .padding()
-                
-                Button("Okay") {
-                    showError = false
-                }
-            }
-        } // End Error sheet popup
         /*.toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 NavigationLink { SettingsView(showSignInView: $showSignInView)
@@ -211,108 +195,68 @@ struct AddFoodView: View {
         selectedItem = item
         
         // Reset Values
-        amountStr = ""
-        amountDbl = 0.0
+        selectedUnit = UnitConverter.suggestedUnit(for: item.name)
+        amountStr = UnitConverter.countUnits.contains(selectedUnit) ? "1" : ""
         errorMessage = nil
         
         // Display popup menu
         showSheet = true
     }
     
-    // Get amount and validate for entry into database
     private func submitAmount() {
-        
-        // Ensure a valid item has been selected
-        guard let selectedItem = selectedItem else {
-            return
-        }
-        
-        if let value = Double(amountStr) {
-            // Set amount to value if numerical
-            amountDbl = value
-            
-            // Debug print
-            print("Entered value for \(selectedItem.name): \(amountDbl)")
-            
-            // Valid value add food to database
-            addFood(item: selectedItem, value: value)
-            
-        } else {
-            // Conversion to numerical value failed
-            // Display error message
-            errorMessage = "Please enter a valid number"
-            print("\(errorMessage ?? "")")
-            showError = true
-        }
-        
-        // Close any popups and return to search view
-        showError = false
-        showSheet = false
-    }
-    
-    // Add food to a users pantry
-    private func addFood(item: Food, value: Double) {
-        // Get the user's ID
-        guard let userID = Auth.auth().currentUser?.uid else {
+        guard !isSaving, let item = selectedItem else { return }
+        guard let quantity = UnitConverter.quantity(from: amountStr),
+              UnitConverter.isSupported(selectedUnit) else {
+            errorMessage = "Enter a quantity greater than zero."
             return
         }
 
-        let originalFood = Food(
-            id: item.id,
-            name: item.name,
-            foodGroup: item.foodGroup,
-            food_id: item.food_id,
-            calories: item.calories,
-            fat: item.fat,
-            carbohydrates: item.carbohydrates,
-            protein: item.protein,
-            suitableFor: item.suitableFor
-        )
-        
         let pantryItem = PantryItem(
-            id: originalFood.id,
-            food_id: Int(originalFood.food_id),
-            name: originalFood.name,
-            quantity: value,
+            id: item.id,
+            food_id: Int(item.food_id),
+            name: item.name,
+            quantity: quantity,
             unit: selectedUnit
         )
-        
-        // Save the pantry item to Firestore
-        PantryManager.shared.saveFoodToFirestore(pantryItem: pantryItem, foodData: originalFood)
 
-        // Reference to Firestore database
-        let db = Firestore.firestore()
-            .collection("users")
-            .document(userID)
-            .collection("pantry")
-            .document(item.id)
-        
-        // Add food and nutritional info without rounding
-        let data: [String: Any] = [
-            "id": item.food_id,
-            "name": item.name,
-            "quantity": value,
-            "unit": selectedUnit,
-            "calories": originalFood.calories,
-            "fat": originalFood.fat,
-            "carbohydrates": originalFood.carbohydrates,
-            "protein": originalFood.protein
-        ]
-        
-        // Update doc
-        db.setData(data, merge: true) { error in
-            if error != nil {
-                print("Error updating document")
-            } else {
-                print("Document updated!")
+        isSaving = true
+        errorMessage = nil
+        PantryManager.shared.saveFoodToFirestore(pantryItem: pantryItem, foodData: item) { error in
+            DispatchQueue.main.async {
+                isSaving = false
+                if let error = error {
+                    errorMessage = "Couldn't save food: \(error.localizedDescription)"
+                } else {
+                    showSheet = false
+                }
             }
         }
     }
+}
 
+// Shared grouped picker used for inventory and consumption forms.
+// Legacy units remain selectable when editing an older item.
+struct FoodUnitPicker: View {
+    @Binding var selection: String
 
-
-
-
+    var body: some View {
+        Picker("Unit", selection: $selection) {
+            Section("Weight") {
+                ForEach(UnitConverter.weightUnits, id: \.self) { Text($0).tag($0) }
+            }
+            Section("Count") {
+                ForEach(UnitConverter.countUnits, id: \.self) { Text($0).tag($0) }
+            }
+            Section("Volume") {
+                ForEach(UnitConverter.volumeUnits, id: \.self) { Text($0).tag($0) }
+            }
+            if !(UnitConverter.weightUnits + UnitConverter.countUnits + UnitConverter.volumeUnits).contains(selection) {
+                Text(selection).tag(selection)
+            }
+        }
+        .pickerStyle(.menu)
+        .frame(minWidth: 100)
+    }
 }
 
 #Preview {

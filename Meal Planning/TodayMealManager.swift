@@ -56,39 +56,21 @@ extension TodayMealManager {
 
         for mealList in dayMeals.values {
             for meal in mealList {
-                let ratio = getConversionRatio(unit: meal.consumedUnit ?? "g")
-                let amount = meal.consumedAmount ?? 0
+                guard let grams = meal.nutritionWeight else { continue }
+                let scale = grams / 100
+                let calories = Double(meal.calories) * scale
+                guard calories.isFinite, calories >= 0, calories <= Double(Int32.max) else { continue }
 
-                totalCalories += Int(Double(meal.calories) * ratio * amount / 100)
-                totalProtein += Double(meal.protein) * ratio * amount / 100
-                totalCarbs += Double(meal.carbs) * ratio * amount / 100
-                totalFat += Double(meal.fat) * ratio * amount / 100
+                totalCalories += Int(calories.rounded())
+                totalProtein += meal.protein * scale
+                totalCarbs += meal.carbs * scale
+                totalFat += meal.fat * scale
             }
         }
 
         return (totalCalories, totalProtein, totalCarbs, totalFat)
     }
 
-// Converts a given unit to its equivalent gram-based ratio for nutritional scaling
-    private func getConversionRatio(unit: String) -> Double {
-        switch unit {
-            case "g": return 1.0
-            case "oz": return 28.35
-            case "cup": return 340.00
-            case "tbsp": return 14.175
-            case "tsp": return 5.69
-            case "slice": return 35.00
-            case "can": return 340.2
-            case "loaf": return 800.0
-            case "lbs": return 453.59
-            case "kg": return 1000.0
-            case "ml": return 1.0
-            case "L": return 1000.0
-            case "gal": return 3785.411
-            default: return 100.0
-        }
-    }
-    
 // Restores meals from Firestore for a given date and updates the local meal log
     func restoreMeals(for date: Date, completion: @escaping () -> Void) {
         guard let userID = Auth.auth().currentUser?.uid else {
@@ -132,6 +114,9 @@ extension TodayMealManager {
 
                     let pantryDocID = item["pantryDocID"] as? String ?? ""
 
+                    let rawCalories = item["calories"] as? Double ?? 0
+                    let calories = rawCalories.isFinite && rawCalories >= 0 && rawCalories <= Double(Int32.max)
+                        ? Int(rawCalories.rounded()) : 0
                     let restoredMeal = MealPlanner(
                         pantryDocID: pantryDocID,
                         name: name,
@@ -141,13 +126,14 @@ extension TodayMealManager {
                         quantity: 0,
                         consumedAmount: amount,
                         dietaryTags: [],
-                        calories: item["calories"] as? Int ?? 0,
+                        calories: calories,
                         protein: item["protein"] as? Double ?? 0.0,
                         carbs: item["carbs"] as? Double ?? 0.0,
                         fat: item["fat"] as? Double ?? 0.0,
-                        unit: unit,
+                        unit: item["pantry_unit"] as? String ?? unit,
                         consumedUnit: unit,
-                        actualConsumedPantryAmount: item["actual_consumed_pantry_amount"] as? Double ?? nil
+                        actualConsumedPantryAmount: item["actual_consumed_pantry_amount"] as? Double,
+                        consumedGrams: item["consumed_grams"] as? Double
                     )
 
                     restoredMeals.append(restoredMeal)

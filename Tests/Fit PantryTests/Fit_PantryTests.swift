@@ -94,4 +94,41 @@ final class Capstone_ProjectTests: XCTestCase {
              calories: 100, fat: 0, carbohydrates: 0, protein: 20, suitableFor: [])
     }
 
+
+    func testWeightConversions() throws {
+        XCTAssertEqual(try XCTUnwrap(UnitConverter.convert(amount: 1, from: "kg", to: "g")), 1000, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(UnitConverter.convert(amount: 1, from: "oz", to: "g")), 28.349523125, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(UnitConverter.convert(amount: 1, from: "lbs", to: "oz")), 16, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(UnitConverter.convert(amount: 1000, from: "mg", to: "g")), 1, accuracy: 0.000001)
+    }
+
+    func testVolumeAndCountConversions() throws {
+        XCTAssertEqual(try XCTUnwrap(UnitConverter.convert(amount: 1, from: "cup", to: "tbsp")), 16, accuracy: 0.000001)
+        XCTAssertEqual(try XCTUnwrap(UnitConverter.convert(amount: 1, from: "L", to: "ml")), 1000, accuracy: 0.000001)
+        XCTAssertEqual(UnitConverter.convert(amount: 2, from: "slice", to: "slice"), 2)
+        XCTAssertNil(UnitConverter.convert(amount: 1, from: "slice", to: "g"))
+        XCTAssertNil(UnitConverter.convert(amount: 1, from: "cup", to: "g"))
+        XCTAssertNil(UnitConverter.convert(amount: 1, from: "can", to: "slice"))
+        XCTAssertEqual(UnitConverter.compatibleUnits(with: "piece"), ["piece"])
+    }
+
+    func testActualPortionWeightNotUniversalServingWeight() throws {
+        XCTAssertNil(UnitConverter.consumedGrams(amount: 2, unit: "slice", portionGrams: nil))
+        XCTAssertEqual(UnitConverter.consumedGrams(amount: 2, unit: "slice", portionGrams: 64), 64)
+        XCTAssertEqual(UnitConverter.consumedGrams(amount: 1, unit: "cup", portionGrams: 150), 150)
+        XCTAssertEqual(try XCTUnwrap(UnitConverter.consumedGrams(amount: 2, unit: "oz", portionGrams: nil)), 56.69904625, accuracy: 0.000001)
+        XCTAssertNil(UnitConverter.consumedGrams(amount: 1, unit: "piece", portionGrams: 0))
+        XCTAssertEqual(UnitConverter.legacyEstimatedGrams(amount: 2, unit: "slice"), 70)
+    }
+
+    func testInvalidQuantitiesAndSuggestedUnits() {
+        for value in ["", "0", "-1", "NaN", "infinity", "abc"] {
+            XCTAssertNil(UnitConverter.quantity(from: value))
+        }
+        XCTAssertEqual(UnitConverter.quantity(from: "0.5"), 0.5)
+        XCTAssertEqual(UnitConverter.suggestedUnit(for: "Bread slice"), "slice")
+        XCTAssertEqual(UnitConverter.suggestedUnit(for: "Waffle"), "piece")
+        XCTAssertEqual(UnitConverter.suggestedUnit(for: "Chicken breast"), "g")
+    }
+
 }

@@ -75,6 +75,11 @@ struct TodayMealView: View {
                         }
                         .font(.subheadline)
                         .foregroundColor(.primary)
+                        if meals.contains(where: { $0.usesEstimatedWeight }) {
+                            Text("Some older entries use estimated portion weights.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                         if let targets = goalsVM.dailyTargets {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("Your Goals:")
@@ -137,13 +142,15 @@ struct TodayMealView: View {
         var totalFat = 0.0
 
         for meal in filteredMeals {
-            let ratio = getConversionRatio(unit: meal.consumedUnit ?? "g")
-            let amount = meal.consumedAmount ?? 0
+            guard let grams = meal.nutritionWeight else { continue }
+            let scale = grams / 100
+            let calories = Double(meal.calories) * scale
+            guard calories.isFinite, calories >= 0, calories <= Double(Int32.max) else { continue }
 
-            totalCalories += Int(Double(meal.calories) * ratio * amount / 100)
-            totalProtein += Double(meal.protein) * ratio * amount / 100
-            totalCarbs += Double(meal.carbs) * ratio * amount / 100
-            totalFat += Double(meal.fat) * ratio * amount / 100
+            totalCalories += Int(calories.rounded())
+            totalProtein += meal.protein * scale
+            totalCarbs += meal.carbs * scale
+            totalFat += meal.fat * scale
         }
 
         return (totalCalories, totalProtein, totalCarbs, totalFat)
@@ -173,23 +180,4 @@ struct TodayMealView: View {
         return message.trimmingCharacters(in: .whitespacesAndNewlines)
     }
     
-// Converts units (e.g., oz, tbsp) into grams for nutritional scaling
-    private func getConversionRatio(unit: String) -> Double {
-        switch unit {
-            case "g": return 1.0
-            case "oz": return 28.35
-            case "cup": return 340.00
-            case "tbsp": return 14.175
-            case "tsp": return 5.69
-            case "slice": return 35.00
-            case "can": return 340.2
-            case "loaf": return 800.0
-            case "lbs": return 453.59
-            case "kg": return 1000.0
-            case "ml": return 1.0
-            case "L": return 1000.0
-            case "gal": return 3785.411
-            default: return 100.0
-        }
-    }
 }

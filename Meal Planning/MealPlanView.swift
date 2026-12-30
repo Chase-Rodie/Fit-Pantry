@@ -22,6 +22,7 @@ struct MealPlanView: View {
     @State private var showQuantityInput = false
     @State private var selectedMealType: MealType = .breakfast
     @State private var inputQuantities: [UUID: String] = [:]
+    @State private var portionWeights: [UUID: String] = [:]
     @State private var quantityErrors: [UUID: String] = [:]
     @EnvironmentObject var userManager: UserManager
     @State private var selectedUnits: [UUID: String] = [:]
@@ -73,12 +74,14 @@ struct MealPlanView: View {
                                 print("Restoring \(restoredAmountInPantryUnits) \(removedMeal.unit ?? "g") for \(removedMeal.name) (saved consumed pantry amount)")
 
                                 if !removedMeal.pantryDocID.isEmpty {
-                                    updatePantryQuantity(docID: removedMeal.pantryDocID, amount: restoredAmountInPantryUnits)
+                                    updatePantryQuantity(docID: removedMeal.pantryDocID,
+                                                         amount: restoredAmountInPantryUnits,
+                                                         unit: removedMeal.unit ?? "g")
                                 } else {
                                     print("⚠️ pantryDocID is empty for meal: \(removedMeal.name)")
                                 }
 
-                                removeMealFromFirestore(removedMeal, for: selectedDate, type: selectedMealType)
+                                removeMealFromFirestore(removedMeal, for: selectedDate, type: type)
 
                                 Task {
                                     await fetchMealsAsync()
@@ -176,6 +179,10 @@ struct MealPlanView: View {
                             ForEach(MealType.allCases) { type in
                                 Button(type.rawValue) {
                                     selectedMealType = type
+                                    inputQuantities = [:]
+                                    portionWeights = [:]
+                                    quantityErrors = [:]
+                                    selectedUnits = Dictionary(uniqueKeysWithValues: selectedMeals.map { ($0.id, $0.unit ?? "g") })
                                     showQuantityInput = true
                                 }
                                 .padding(6)
@@ -234,8 +241,12 @@ struct MealPlanView: View {
                                     set: { inputQuantities[meal.id] = $0 }
                                 ),
                                 selectedUnit: Binding(
-                                    get: { selectedUnits[meal.id] ?? "g" },
+                                    get: { selectedUnits[meal.id] ?? meal.unit ?? "g" },
                                     set: { selectedUnits[meal.id] = $0 }
+                                ),
+                                portionWeight: Binding(
+                                    get: { portionWeights[meal.id] ?? "" },
+                                    set: { portionWeights[meal.id] = $0 }
                                 ),
                                 error: quantityErrors[meal.id]
                             )
@@ -243,67 +254,57 @@ struct MealPlanView: View {
                     }
                     Button(action: {
                         quantityErrors = [:]
-                        var isValid = true
+                        var validMeals: [(meal: MealPlanner, amount: Double, consumedUnit: String, pantryAmount: Double, grams: Double)] = []
 
-                        // Validate input amounts and check against available pantry quantity
                         for meal in selectedMeals {
-                            guard let input = inputQuantities[meal.id], let eaten = Double(input) else {
-                                quantityErrors[meal.id] = "Enter a valid number"
-                                isValid = false
+                            guard let eaten = UnitConverter.quantity(from: inputQuantities[meal.id] ?? "") else {
+                                quantityErrors[meal.id] = "Enter an amount greater than zero."
                                 continue
                             }
-
-                            let selectedUnit = selectedUnits[meal.id] ?? "g"
                             let pantryUnit = meal.unit ?? "g"
-                            guard let eatenFactor = Units[selectedUnit], let pantryFactor = Units[pantryUnit] else {
-                                quantityErrors[meal.id] = "Invalid unit selected"
-                                isValid = false
+                            let unit = selectedUnits[meal.id] ?? pantryUnit
+
+                            guard let pantryAmount = UnitConverter.convert(amount: eaten, from: unit, to: pantryUnit) else {
+                                quantityErrors[meal.id] = "Use a unit compatible with your pantry item."
                                 continue
                             }
-
-                            let eatenInGrams = eaten * eatenFactor
-                            let pantryQuantityInGrams = meal.quantity * pantryFactor
-
-                            if eatenInGrams > pantryQuantityInGrams + 0.01 {
-                                let formatted = String(format: "%.1f", meal.quantity)
-                                quantityErrors[meal.id] = "You only have \(formatted) \(pantryUnit)"
-                                isValid = false
+                            guard pantryAmount <= meal.quantity + 0.000000001 else {
+                                quantityErrors[meal.id] = "You only have \(meal.quantity.formatted()) \(pantryUnit)."
+                                continue
                             }
+                            guard let grams = UnitConverter.consumedGrams(
+                                amount: eaten, unit: unit,
+                                portionGrams: UnitConverter.quantity(from: portionWeights[meal.id] ?? "")
+                            ) else {
+                                quantityErrors[meal.id] = "Enter the total weight eaten in grams."
+                                continue
+                            }
+                            validMeals.append((meal, eaten, unit, min(pantryAmount, meal.quantity), grams))
                         }
+                        guard validMeals.count == selectedMeals.count else { return }
 
-                        guard isValid else { return }
-                        
-                        // Log valid meals, update pantry quantities, and save meal info to Firestore
-                        for meal in selectedMeals {
-                            if let input = inputQuantities[meal.id], let eaten = parseFraction(from: input) {
-                                let selectedUnit = selectedUnits[meal.id] ?? "g"
-                                let pantryUnit = meal.unit ?? "g"
-                                let eatenFactor = Units[selectedUnit] ?? 1.0
-                                let pantryFactor = Units[pantryUnit] ?? 1.0
+                        for value in validMeals {
+                            let meal = value.meal
+                            updatePantryQuantity(docID: meal.pantryDocID, amount: -value.pantryAmount,
+                                                 unit: meal.unit ?? "g")
 
-                                let eatenInGrams = eaten * eatenFactor
-                                let amountToSubtract = eatenInGrams / pantryFactor
+                            var updatedMeal = meal
+                            updatedMeal.consumedAmount = value.amount
+                            updatedMeal.consumedUnit = value.consumedUnit
+                            updatedMeal.consumedGrams = value.grams
+                            updatedMeal.actualConsumedPantryAmount = value.pantryAmount
+                            updatedMeal.quantity -= value.pantryAmount
+                            mealManager.appendMeal(for: selectedDate, type: selectedMealType, meal: updatedMeal)
+                            logMeal(for: updatedMeal, amount: value.amount, type: selectedMealType)
 
-                                updatePantryQuantity(docID: meal.pantryDocID, amount: -amountToSubtract)
-                                //logMeal(for: meal, amount: eaten, type: selectedMealType)
-
-                                var updatedMeal = meal
-                                updatedMeal.consumedAmount = eaten
-                                updatedMeal.consumedUnit = selectedUnit
-                                updatedMeal.actualConsumedPantryAmount = amountToSubtract
-                                updatedMeal.quantity -= amountToSubtract
-                                mealManager.appendMeal(for: selectedDate, type: selectedMealType, meal: updatedMeal)
-                                
-                                logMeal(for: updatedMeal, amount: eaten, type: selectedMealType)
-
-                                if let index = mealPlan.firstIndex(where: { $0.id == meal.id }) {
-                                    mealPlan[index].quantity -= amountToSubtract
-                                }
+                            if let index = mealPlan.firstIndex(where: { $0.id == meal.id }) {
+                                mealPlan[index].quantity -= value.pantryAmount
                             }
                         }
 
                         selectedMeals.removeAll()
                         inputQuantities.removeAll()
+                        portionWeights.removeAll()
                         showQuantityInput = false
                     }) {
                         Text("Submit")
@@ -326,7 +327,7 @@ struct MealPlanView: View {
     }
     
 // Updates the pantry quantity in Firestore based on user input
-    func updatePantryQuantity(docID: String, amount: Double) {
+    func updatePantryQuantity(docID: String, amount: Double, unit: String) {
         guard let userID = Auth.auth().currentUser?.uid else {
             print("User not authenticated")
             return
@@ -350,9 +351,19 @@ struct MealPlanView: View {
                 return
             }
 
-            let newQuantity = currentQuantity + amount
+            let currentUnit = data["unit"] as? String ?? "g"
+            guard let converted = UnitConverter.convert(amount: abs(amount), from: unit, to: currentUnit) else {
+                print("Pantry unit changed; cannot safely adjust quantity without a new measurement.")
+                return
+            }
+            let signedAmount = amount < 0 ? -converted : converted
+            let newQuantity = currentQuantity + signedAmount
+            guard newQuantity.isFinite, newQuantity >= -0.000000001 else {
+                print("Pantry quantity changed; insufficient quantity.")
+                return
+            }
 
-            pantryDoc.updateData(["quantity": newQuantity]) { error in
+            pantryDoc.updateData(["quantity": max(0, newQuantity)]) { error in
                 if let error = error {
                     print("Error updating quantity: \(error.localizedDescription)")
                 } else {
@@ -379,11 +390,15 @@ struct MealPlanView: View {
             .collection("mealLogs")
             .document(today)
 
+        guard let grams = meal.consumedGrams else { return }
         let mealData: [String: Any] = [
             "name": meal.name,
             "foodID": meal.foodID,
             "amount": amount,
             "consumed_unit": meal.consumedUnit ?? "g",
+            "consumed_grams": grams,
+            "pantry_unit": meal.unit ?? "g",
+            "foodDocID": meal.pantryDocID,
             "calories": meal.calories,
             "protein": meal.protein,
             "carbs": meal.carbs,
@@ -439,7 +454,7 @@ struct MealPlanView: View {
                     let unit = data["unit"] as? String ?? "g"
 
                     group.enter()
-                    Firestore.firestore().collection("Food").document(String(foodID)).getDocument { foodSnapshot, error in
+                    Firestore.firestore().collection("Food").document(doc.documentID).getDocument { foodSnapshot, error in
                         defer { group.leave() }
 
                         var mealCategory: MealCategory = .prepared  // Default to .prepared
@@ -452,10 +467,13 @@ struct MealPlanView: View {
                             print("Could not find category for foodID \(foodID), defaulting to .prepared")
                         }
                         
-                        let calories = foodSnapshot?.data()?["calories"] as? Int ?? 0
-                        let protein = foodSnapshot?.data()?["protein"] as? Double ?? 0.0
-                        let carbs = foodSnapshot?.data()?["carbohydrates"] as? Double ?? 0
-                        let fat = foodSnapshot?.data()?["fat"] as? Double ?? 0.0
+                        let foodData = foodSnapshot?.data() ?? [:]
+                        let rawCalories = foodData["Calories"] as? Double ?? foodData["calories"] as? Double ?? 0
+                        let calories = rawCalories.isFinite && rawCalories >= 0 && rawCalories <= Double(Int32.max)
+                            ? Int(rawCalories.rounded()) : 0
+                        let protein = foodData["Protein (g)"] as? Double ?? foodData["protein"] as? Double ?? 0
+                        let carbs = foodData["Carbohydrate (g)"] as? Double ?? foodData["carbohydrates"] as? Double ?? 0
+                        let fat = foodData["Fat (g)"] as? Double ?? foodData["fat"] as? Double ?? 0
                         let dietaryTags = foodSnapshot?.data()?["tags"] as? [String] ?? []
 
                         let meal = MealPlanner(
@@ -724,9 +742,10 @@ struct QuantityInputRow: View {
     let meal: MealPlanner
     @Binding var amount: String
     @Binding var selectedUnit: String
+    @Binding var portionWeight: String
     let error: String?
 
-    let units = ["g", "oz", "cup", "tbsp", "tsp", "slice", "can", "loaf", "lbs", "kg", "ml", "L", "gal"]
+    var units: [String] { UnitConverter.compatibleUnits(with: meal.unit ?? "g") }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -745,6 +764,19 @@ struct QuantityInputRow: View {
                 }
                 .pickerStyle(MenuPickerStyle())
                 .frame(width: 80)
+                .onChange(of: selectedUnit) { _, _ in
+                    amount = ""
+                    portionWeight = ""
+                }
+            }
+
+            if !UnitConverter.isWeight(selectedUnit) {
+                TextField("Total weight eaten (g)", text: $portionWeight)
+                    .keyboardType(.decimalPad)
+                    .textFieldStyle(.roundedBorder)
+                Text("Use a scale or package label; portion weights vary by food.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             if let error = error {

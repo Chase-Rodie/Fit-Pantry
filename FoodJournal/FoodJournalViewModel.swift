@@ -84,12 +84,21 @@ import FirebaseFirestore
                 }
                 
                 let unit = item["consumed_unit"] as? String ?? "g"
+                let recordedGrams = item["consumed_grams"] as? Double
+                let validRecordedGrams: Double? = recordedGrams.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+                let knownGrams = UnitConverter.consumedGrams(amount: amount, unit: unit, portionGrams: validRecordedGrams)
+                let usesEstimatedWeight = knownGrams == nil
+                guard let grams = knownGrams ?? UnitConverter.legacyEstimatedGrams(amount: amount, unit: unit) else {
+                    print("Missing valid portion weight for food ID \(foodID)")
+                    continue
+                }
+                let foodDocumentID = item["foodDocID"] as? String ?? foodID
 
                 group.enter()
                 
                 Firestore.firestore()
                     .collection("Food")
-                    .document(foodID)
+                    .document(foodDocumentID)
                     .getDocument { foodDoc, error in
                         defer { group.leave() }
 
@@ -103,26 +112,28 @@ import FirebaseFirestore
                             return
                         }
                         
-                        let ratio = self.getConversionRatio(unit: unit)
-                        
-                        var entry = FoodJournalItem(
+                        // The existing catalog is treated as nutrition per 100 g.
+                        // Support the canonical fields used by search and the older aliases.
+                        let scale = grams / 100
+                        let rawCalories = (data["Calories"] as? Double ?? data["calories"] as? Double ?? 0) * scale
+                        guard rawCalories.isFinite, rawCalories >= 0,
+                              rawCalories <= Double(Int32.max) else { return }
+
+                        let entry = FoodJournalItem(
                             id: UUID().uuidString,
                             name: name,
-                            foodGroup: data["foodGroup"] as? String ?? "Unknown",
+                            foodGroup: data["Food Group"] as? String ?? data["foodGroup"] as? String ?? "Unknown",
                             food_id: foodID,
-                            calories: Int32(data["calories"] as? Int32 ?? 0),
-                            fat: Double(data["fat"] as? Double ?? 0),
-                            carbohydrates: Double(data["carbohydrates"] as? Double ?? 0),
-                            protein: Double(data["protein"] as? Double ?? 0),
+                            calories: Int32(rawCalories.rounded()),
+                            fat: (data["Fat (g)"] as? Double ?? data["fat"] as? Double ?? 0) * scale,
+                            carbohydrates: (data["Carbohydrate (g)"] as? Double ?? data["carbohydrates"] as? Double ?? 0) * scale,
+                            protein: (data["Protein (g)"] as? Double ?? data["protein"] as? Double ?? 0) * scale,
                             suitableFor: data["suitableFor"] as? [String] ?? [],
                             quantity: amount,
-                            unit: unit
+                            unit: unit,
+                            consumedGrams: grams,
+                            usesEstimatedWeight: usesEstimatedWeight
                         )
-                        
-                        entry.calories = Int32(Double(entry.calories) * ratio * amount / 100)
-                        entry.fat = entry.fat * ratio * amount / 100
-                        entry.carbohydrates = entry.carbohydrates * ratio * amount / 100
-                        entry.protein = entry.protein * ratio * amount / 100
 
                         entries.append(entry)
                 }
@@ -275,43 +286,11 @@ import FirebaseFirestore
         return breakfastProtein + lunchProtein + dinnerProtein
     }
     
-    // Switch for units to get proper nutrition from Firestore
-    func getConversionRatio(unit: String) -> Double {
-        var ratio = 1.0
-
-        switch unit {
-            case "g":
-                ratio = 1.0
-            case "oz":
-                ratio = 28.35
-            case "cup":
-                ratio = 340.00
-            case "tbsp":
-                ratio = 14.175
-            case "tsp":
-                ratio = 5.69
-            case "slice":
-                ratio = 35.00
-            case "can":
-                ratio = 340.2
-            case "loaf":
-                ratio = 800.0
-            case "lbs":
-                ratio = 453.59
-            case "kg":
-                ratio = 1000.0
-            case "ml":
-                ratio = 1.0
-            case "L":
-                ratio = 1000.0
-            case "gal":
-                ratio = 3785.411
-            default:
-                ratio = 100.0 // default is 'one serving' in grams
-        }
-
-        return ratio
+    var hasEstimatedWeights: Bool {
+        (breakfastFoodEntries + lunchFoodEntries + dinnerFoodEntries)
+            .contains { $0.usesEstimatedWeight == true }
     }
+
 }
 
 /// USED FOR CACLULATING MACROS

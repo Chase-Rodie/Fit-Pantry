@@ -118,7 +118,8 @@ struct HomePageView: View {
                                             
                                             // Restore pantry quantity for removed meal
                                             if !removedMeal.pantryDocID.isEmpty {
-                                                updatePantryQuantity(docID: removedMeal.pantryDocID, amount: restoredAmountInPantryUnits)
+                                                updatePantryQuantity(docID: removedMeal.pantryDocID, amount: restoredAmountInPantryUnits,
+                                                                     unit: removedMeal.unit ?? "g")
                                             } else {
                                                 print("⚠️ pantryDocID is empty for meal: \(removedMeal.name)")
                                             }
@@ -242,7 +243,7 @@ struct HomePageView: View {
     }
 
     // Firestore helper to update pantry quantities
-    private func updatePantryQuantity(docID: String, amount: Double) {
+    private func updatePantryQuantity(docID: String, amount: Double, unit: String) {
         guard let userID = Auth.auth().currentUser?.uid else {
             print("No auth user found.")
             return
@@ -253,7 +254,18 @@ struct HomePageView: View {
             .collection("pantry")
             .document(docID)
 
-        docRef.updateData(["quantity": FieldValue.increment(amount)])
+        docRef.getDocument { snapshot, error in
+            guard error == nil, let data = snapshot?.data() else {
+                print("Couldn't restore pantry quantity.")
+                return
+            }
+            let currentUnit = data["unit"] as? String ?? "g"
+            guard let converted = UnitConverter.convert(amount: amount, from: unit, to: currentUnit) else {
+                print("Pantry unit changed; cannot safely restore quantity without a new measurement.")
+                return
+            }
+            docRef.updateData(["quantity": FieldValue.increment(converted)])
+        }
     }
     
     // Reset all progress ring values to 0.0

@@ -7,35 +7,97 @@
 
 import Foundation
 
-// Conversion factors to a base reference unit
-let Units: [String: Double] = [
-    "g": 1.0,
-    "mg": 0.001,
-    "oz": 1.0,
-    "lbs": 16.0, 
-    "kg": 35.274,
-    "cup": 8.0,
-    "tbsp": 0.5,
-    "tsp": 0.1667,
-    "slice": 1.0,
-    "can": 12.0,
-    "loaf": 16.0,
-    "ml": 0.0338,
-    "L": 33.814,
-    "gal": 128.0
-]
-
-// Provides unit-to-unit conversions using the Units map above
+// Weight, volume and item counts represent different kinds of quantities.
+// A food's density or portion weight is needed to convert between them.
 struct UnitConverter {
+    static let weightUnits = ["g", "oz", "lbs", "kg"]
+    static let volumeUnits = ["ml", "L", "tsp", "tbsp", "cup", "gal"]
+    static let countUnits = ["piece", "slice", "serving", "can", "loaf"]
+
+    private static let gramsPerUnit: [String: Double] = [
+        "mg": 0.001, "g": 1, "oz": 28.349523125,
+        "lbs": 453.59237, "kg": 1000
+    ]
+    private static let millilitersPerUnit: [String: Double] = [
+        "ml": 1, "L": 1000, "tsp": 4.92892159375,
+        "tbsp": 14.78676478125, "cup": 236.5882365,
+        "gal": 3785.411784
+    ]
+
+    static func isWeight(_ unit: String) -> Bool {
+        gramsPerUnit[unit] != nil
+    }
+
+    static func isSupported(_ unit: String) -> Bool {
+        isWeight(unit) || millilitersPerUnit[unit] != nil || countUnits.contains(unit)
+    }
+
+    // Only offer units that can be safely converted using the inventory unit.
+    static func compatibleUnits(with unit: String) -> [String] {
+        if isWeight(unit) {
+            return unit == "mg" ? weightUnits + ["mg"] : weightUnits
+        }
+        if millilitersPerUnit[unit] != nil { return volumeUnits }
+        return [unit]
+    }
+
     static func convert(amount: Double, from fromUnit: String, to toUnit: String) -> Double? {
-        guard let fromFactor = Units[fromUnit], let toFactor = Units[toUnit] else {
+        guard amount.isFinite, amount >= 0,
+              isSupported(fromUnit), isSupported(toUnit) else { return nil }
+        if fromUnit == toUnit { return amount }
+
+        let converted: Double
+        if let from = gramsPerUnit[fromUnit], let to = gramsPerUnit[toUnit] {
+            converted = amount * (from / to)
+        } else if let from = millilitersPerUnit[fromUnit], let to = millilitersPerUnit[toUnit] {
+            converted = amount * (from / to)
+        } else {
             return nil
         }
+        return converted.isFinite ? converted : nil
+    }
 
-        let amountInGrams = amount * fromFactor
-        let convertedAmount = amountInGrams / toFactor
-        
-        return convertedAmount
+    static func quantity(from text: String) -> Double? {
+        let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let value = Double(input)
+        guard let value = value, value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    // A non-weight quantity needs the total grams of the actual portion,
+    // not a guessed universal weight for a cup, slice, or serving.
+    static func consumedGrams(amount: Double, unit: String, portionGrams: Double?) -> Double? {
+        guard amount.isFinite, amount > 0, isSupported(unit) else { return nil }
+        if isWeight(unit) {
+            guard let grams = convert(amount: amount, from: unit, to: "g"), grams > 0 else { return nil }
+            return grams
+        }
+        guard let grams = portionGrams, grams.isFinite, grams > 0 else { return nil }
+        return grams
+    }
+
+    // Suggest a convenient unit for records whose names explicitly describe a
+    // countable portion. The user can still choose weight or volume.
+    static func suggestedUnit(for name: String) -> String {
+        let words = name.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted)
+        if words.contains("slice") || words.contains("slices") { return "slice" }
+        if words.contains("loaf") || words.contains("loaves") { return "loaf" }
+        if words.contains("waffle") || words.contains("waffles") { return "piece" }
+        return "g"
+    }
+
+    // Older saved non-weight meal logs lack actual portion weights. Maintain
+    // their original estimates for compatibility, and flag them in the UI.
+    static func legacyEstimatedGrams(amount: Double, unit: String) -> Double? {
+        if let grams = consumedGrams(amount: amount, unit: unit, portionGrams: nil) {
+            return grams
+        }
+        let oldRatios: [String: Double] = [
+            "cup": 340, "tbsp": 14.175, "tsp": 5.69, "slice": 35,
+            "can": 340.2, "loaf": 800, "ml": 1, "L": 1000, "gal": 3785.411
+        ]
+        guard amount.isFinite, amount > 0, let factor = oldRatios[unit] else { return nil }
+        let grams = amount * factor
+        return grams.isFinite ? grams : nil
     }
 }
-

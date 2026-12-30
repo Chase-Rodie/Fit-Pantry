@@ -10,8 +10,8 @@ struct PantryView: View {
     @State private var showEditSheet: Bool = false
     @State private var selectedItem: PantryItem?
     @State private var newQuantity: String = ""
-    @State private var newQuantityDbl: Double = 0.0
-    @State private var selectedUnits: [String: String] = [:]
+    @State private var selectedUnit = "g"
+    @State private var isSaving = false
 
 
     // Function to fetch pantry items
@@ -110,7 +110,7 @@ struct PantryView: View {
             }
             .sheet(isPresented: $showEditSheet) {
                 VStack {
-                    Text("Amount on hand?")
+                    Text(selectedItem?.name ?? "Amount on hand")
                         .font(.headline)
                         .padding()
                     
@@ -124,16 +124,17 @@ struct PantryView: View {
                             .textFieldStyle(RoundedBorderTextFieldStyle())
                             .keyboardType(.decimalPad)
 
-                        Picker("Unit", selection: Binding(
-                            get: { selectedUnits[selectedItem?.id ?? ""] ?? "g" },
-                            set: { selectedUnits[selectedItem?.id ?? ""] = $0 }
-                        )) {
-                            ForEach(Array(Units.keys), id: \.self) { unit in
-                                Text(unit).tag(unit)
+                        FoodUnitPicker(selection: $selectedUnit)
+                            .onChange(of: selectedUnit) { oldUnit, newUnit in
+                                if let amount = UnitConverter.quantity(from: newQuantity),
+                                   let converted = UnitConverter.convert(amount: amount, from: oldUnit, to: newUnit) {
+                                    newQuantity = String(converted)
+                                    errorMessage = nil
+                                } else {
+                                    newQuantity = ""
+                                    errorMessage = "Enter the amount in the new unit."
+                                }
                             }
-                        }
-                        .pickerStyle(MenuPickerStyle())
-                        .frame(width: 80)
                     }
                     .padding()
                     
@@ -144,9 +145,10 @@ struct PantryView: View {
                     }
                     
                     HStack {
-                        Button("Submit") {
+                        Button(isSaving ? "Saving…" : "Save quantity") {
                             submitAmount()
                         }
+                        .disabled(isSaving)
                         .padding()
                         .foregroundColor(Color("Navy"))
                         
@@ -154,12 +156,15 @@ struct PantryView: View {
                         
                         Button("Cancel") {
                             showEditSheet = false
+                            errorMessage = nil
                         }
+                        .disabled(isSaving)
                         .padding()
                     }
                     .padding()
                 }
                 .padding()
+                .interactiveDismissDisabled(isSaving)
             }
         }
     }
@@ -191,64 +196,41 @@ struct PantryView: View {
 
     private func editQuantity(_ item: PantryItem) {
         selectedItem = item
-        newQuantity = ""
+        selectedUnit = item.unit
+        newQuantity = String(item.quantity)
+        errorMessage = nil
         showEditSheet = true
     }
 
     private func submitAmount() {
-//        guard let selectedItem = selectedItem, let value = Double(newQuantity) else {
-//            errorMessage = "Please enter a valid number"
-//            return
-//        }
-//        
-//        updatePantryItem(item: selectedItem, value: value)
-        guard let selectedItem = selectedItem,
-              let rawValue = Double(newQuantity) else {
-            errorMessage = "Please enter a valid number"
+        guard !isSaving, let item = selectedItem else { return }
+        guard let quantity = UnitConverter.quantity(from: newQuantity),
+              UnitConverter.isSupported(selectedUnit) else {
+            errorMessage = "Enter a quantity greater than zero."
             return
         }
-
-        let selectedUnit = selectedUnits[selectedItem.id] ?? "g"
-
-        guard let factor = Units[selectedUnit] else {
-            errorMessage = "Invalid unit"
-            return
-        }
-        
-        updatePantryItem(item: selectedItem, value: rawValue)
-        fetchPantryItems()
-        showEditSheet = false
-    }
-
-    private func updatePantryItem(item: PantryItem, value: Double) {
         guard let userID = Auth.auth().currentUser?.uid else {
             errorMessage = "User not authenticated"
             return
         }
-        
-        let db = Firestore.firestore()
+
+        isSaving = true
+        errorMessage = nil
+        let doc = Firestore.firestore()
             .collection("users")
             .document(userID)
             .collection("pantry")
             .document(item.id)
-        
-//        let data: [String: Any] = [
-//            "id": item.food_id,
-//            "name": item.name,
-//            "quantity": value
-//        ]
-        let data: [String: Any] = [
-            "id": item.food_id,
-            "name": item.name,
-            "quantity": value,
-            "unit": selectedUnits[item.id] ?? "g"  // Store selected unit (like "oz", "cup", etc.)
-        ]
-        
-        db.setData(data, merge: true) { error in
-            if error != nil {
-                print("Error updating document")
-            } else {
-                print("Document updated!")
+
+        doc.setData(["quantity": quantity, "unit": selectedUnit], merge: true) { error in
+            DispatchQueue.main.async {
+                isSaving = false
+                if let error = error {
+                    errorMessage = "Couldn't update quantity: \(error.localizedDescription)"
+                } else {
+                    showEditSheet = false
+                    fetchPantryItems()
+                }
             }
         }
     }

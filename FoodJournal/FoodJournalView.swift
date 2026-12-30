@@ -73,6 +73,13 @@ struct FoodJournalView: View {
                         }
                         .padding(.horizontal, 16)
 
+                        if viewModel.hasEstimatedWeights {
+                            Text("Some older entries use estimated portion weights. Review them before relying on the totals.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal)
+                        }
+
                         // Toggle button
                         Button(action: {
                             withAnimation {

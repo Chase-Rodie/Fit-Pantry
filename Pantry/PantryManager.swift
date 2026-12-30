@@ -4,6 +4,7 @@
 // Created by Chase Rodie on 3/15/25.
 //
 
+import Foundation
 import FirebaseFirestore
 import FirebaseAuth
 import Foundation
@@ -12,8 +13,11 @@ import Foundation
 class PantryManager {
     static let shared = PantryManager()
     // Saves a pantry item to Firestore, merging with existing data if necessary
-    func saveFoodToFirestore(pantryItem: PantryItem, foodData: Food) {
+    func saveFoodToFirestore(pantryItem: PantryItem, foodData: Food,
+                             completion: @escaping (Error?) -> Void = { _ in }) {
         guard let userID = Auth.auth().currentUser?.uid else {
+            completion(NSError(domain: "FitPantry", code: 1,
+                               userInfo: [NSLocalizedDescriptionKey: "User not authenticated"]))
             return
         }
 
@@ -35,16 +39,17 @@ class PantryManager {
             "Carbohydrate (g)": carbs,
             "Fat (g)": fat,
             "Protein (g)": protein,
-            "quantity": pantryItem.quantity
+            "quantity": pantryItem.quantity,
+            "unit": pantryItem.unit,
+            // Preserve both existing schema variants used by the app.
+            "id": pantryItem.food_id,
+            "calories": foodData.calories,
+            "carbohydrates": carbs,
+            "fat": fat,
+            "protein": protein
         ]
 
-        db.setData(data, merge: true) { error in
-            if let error = error {
-                print("Error updating document: \(error)")
-            } else {
-                print("Document updated!")
-            }
-        }
+        db.setData(data, merge: true, completion: completion)
     }
 }
 
