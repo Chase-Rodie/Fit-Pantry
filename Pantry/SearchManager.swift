@@ -15,9 +15,17 @@ class SearchManager: ObservableObject {
     private var db = Firestore.firestore()
     let dbName = "Food" // Change later for production
     
-    @Published private(set) var items: [Food] = []
+    @Published private var results = FoodSearchResults()
+    var items: [Food] { results.visibleFoods }
+    var totalResultCount: Int { results.totalCount }
+    var hasMoreResults: Bool { results.hasMore }
+
     @Published private(set) var isSearching = false
     @Published private(set) var searchError: String?
+
+    func showMoreResults() {
+        results.showMore()
+    }
 
     private var pendingSearch: DispatchWorkItem?
     private var searchID = UUID()
@@ -44,10 +52,10 @@ class SearchManager: ObservableObject {
         searchID = requestID
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        items = []
+        results = FoodSearchResults()
         searchError = nil
-        isSearching = !query.isEmpty
-        guard !query.isEmpty else { return }
+        isSearching = query.count >= 2
+        guard query.count >= 2 else { return }
 
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.searchID == requestID else { return }
@@ -65,7 +73,7 @@ class SearchManager: ObservableObject {
                 self.isSearching = false
                 switch result {
                 case .success(let foods):
-                    self.items = foods
+                    self.results = FoodSearchResults(foods: foods)
                 case .failure(let error):
                     self.searchError = "Couldn't search for food. Please try again."
                     print("Error fetching foods: \(error.localizedDescription)")
@@ -101,22 +109,24 @@ class SearchManager: ObservableObject {
 
         getItemByName(searchQuery: searchQuery) { [weak self] result in
             guard let self = self, self.searchID == requestID else { return }
-            finish(result.map { self.filterItems($0, withQuery: searchQuery) })
+            switch result {
+            case .failure(let error):
+                finish(.failure(error))
+            case .success(let foods):
+                // Sorting a large cached catalog should not block the UI.
+                Task { @MainActor in
+                    let ranked = await Task.detached(priority: .userInitiated) {
+                        FoodSearchRanking.ranked(foods, query: searchQuery)
+                    }.value
+                    finish(.success(ranked))
+                }
+            }
         }
     }
 
-    // Function to filter items based on the search query (case-insensitive partial matching)
+    // Keep all matching records, ranked for the first page and subsequent pages.
     func filterItems(_ items: [Food], withQuery query: String) -> [Food] {
-        // Make the query case-insensitive
-        let lowercasedQuery = query.lowercased()
-        return items.filter { food in
-            food.name.lowercased().contains(lowercasedQuery) ||
-            food.foodGroup.lowercased().contains(lowercasedQuery) ||
-            String(food.calories).contains(lowercasedQuery) ||
-            String(food.fat).contains(lowercasedQuery) ||
-            String(food.carbohydrates).contains(lowercasedQuery) ||
-            String(food.protein).contains(lowercasedQuery)
-        }
+        FoodSearchRanking.ranked(items, query: query)
     }
 
     func getItemByName(searchQuery: String, completion: @escaping (Result<[Food], Error>) -> Void) {
@@ -285,5 +295,99 @@ class SearchManager: ObservableObject {
         let firstCharacter = String(string.prefix(1))
         let remainingString = String(string.dropFirst())
         return (firstCharacter, remainingString)
+    }
+}
+
+// Local pagination applies to both ordinary and nutrient searches.
+// Exposing more results never triggers a second Firestore request.
+struct FoodSearchResults {
+    static let pageSize = 15
+
+    private let foods: [Food]
+    private var visibleCount: Int
+
+    init(foods: [Food] = []) {
+        self.foods = foods
+        visibleCount = min(foods.count, Self.pageSize)
+    }
+
+    var visibleFoods: [Food] { Array(foods.prefix(visibleCount)) }
+    var totalCount: Int { foods.count }
+    var hasMore: Bool { visibleCount < foods.count }
+
+    mutating func showMore() {
+        visibleCount = min(visibleCount + Self.pageSize, foods.count)
+    }
+}
+
+// Pure ranking, independent of Firebase and user data. Shorter descriptions
+// break ties as a simple relevance heuristic, not a claim of popularity.
+enum FoodSearchRanking {
+    static func ranked(_ foods: [Food], query: String) -> [Food] {
+        let rawQuery = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !rawQuery.isEmpty else { return [] }
+
+        let queryWords = words(in: rawQuery)
+        let normalizedQuery = queryWords.joined(separator: " ")
+
+        let matches: [(food: Food, score: Int, name: String)] = foods.compactMap { food in
+            let nameWords = words(in: food.name)
+            let name = nameWords.joined(separator: " ")
+
+            if !queryWords.isEmpty {
+                if name == normalizedQuery {
+                    return (food, 0, name)
+                }
+                if name.hasPrefix(normalizedQuery + " ") {
+                    return (food, 1, name)
+                }
+                // Handles catalog names such as "Chicken, roasted, breast".
+                if queryWords.allSatisfy({ nameWords.contains($0) }) {
+                    return (food, 2, name)
+                }
+                if name.hasPrefix(normalizedQuery) {
+                    return (food, 3, name)
+                }
+                if queryWords.allSatisfy({ queryWord in
+                    nameWords.contains { $0.hasPrefix(queryWord) }
+                }) {
+                    return (food, 4, name)
+                }
+                if name.contains(normalizedQuery) {
+                    return (food, 5, name)
+                }
+            }
+
+            // Preserve the existing substring, food-group and numeric matches
+            // without letting them bury more relevant food names.
+            if food.name.lowercased().contains(rawQuery) {
+                return (food, 5, name)
+            }
+            if food.foodGroup.lowercased().contains(rawQuery) {
+                return (food, 6, name)
+            }
+            if String(food.calories).contains(rawQuery) ||
+                String(food.fat).contains(rawQuery) ||
+                String(food.carbohydrates).contains(rawQuery) ||
+                String(food.protein).contains(rawQuery) {
+                return (food, 7, name)
+            }
+            return nil
+        }
+
+        return matches.sorted { lhs, rhs in
+            if lhs.score != rhs.score { return lhs.score < rhs.score }
+            if lhs.name.count != rhs.name.count { return lhs.name.count < rhs.name.count }
+            if lhs.name != rhs.name { return lhs.name < rhs.name }
+            return lhs.food.id < rhs.food.id
+        }.map { $0.food }
+    }
+
+    private static func words(in value: String) -> [String] {
+        value.folding(options: [.caseInsensitive, .diacriticInsensitive],
+                      locale: Locale(identifier: "en_US_POSIX"))
+            .lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
     }
 }

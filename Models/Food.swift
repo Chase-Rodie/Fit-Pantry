@@ -8,7 +8,7 @@
 import Foundation
 
 // Model for Foods
-struct Food: Identifiable, Decodable, Encodable {
+struct Food: Identifiable, Decodable, Encodable, Sendable {
     var id: String
     var name: String
     var foodGroup: String

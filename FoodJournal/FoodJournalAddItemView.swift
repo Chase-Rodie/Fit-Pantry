@@ -69,30 +69,49 @@ struct FoodJournalAddItemView: View {
                     Button("Retry") {
                         searchManager.fetchItems(searchQuery: searchText)
                     }
-                } else if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && searchManager.items.isEmpty {
+                } else if searchText.trimmingCharacters(in: .whitespacesAndNewlines).count == 1 {
+                    Text("Enter at least 2 characters")
+                        .foregroundStyle(.secondary)
+                } else if searchText.trimmingCharacters(in: .whitespacesAndNewlines).count >= 2 && searchManager.items.isEmpty {
                     Text("No matching foods")
                         .foregroundStyle(.secondary)
                 }
                 // Display search results
-                List(searchManager.items, id: \.id) {item in
-                    //Text(item.name) //  Displays items as a list
+                List {
+                    ForEach(searchManager.items, id: \.id) { item in
                     
-                    // Show search results as buttons
-                    Button(action: {
+                        // Show search results as buttons
+                        Button(action: {
                         
-                        // Preform the function when item is pressed
-                        selectFood(item)
-                    }) {
+                            // Preform the function when item is pressed
+                            selectFood(item)
+                        }) {
                         
-                        // Display search results
-                        HStack {
-                            Text(item.name)
-                                .foregroundColor(.black)
+                            // Display search results
+                            HStack {
+                                Text(item.name)
+                                    .foregroundColor(.black)
+                            }
+                            .padding()
+                            .background(
+                                RoundedRectangle(cornerRadius: 8)
+                                    .stroke(Color.blue))
                         }
-                        .padding()
-                        .background(
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(Color.blue))
+                    }
+                    if searchManager.hasMoreResults {
+                        Button {
+                            searchManager.showMoreResults()
+                        } label: {
+                            VStack(spacing: 4) {
+                                Text("Show more results")
+                                    .fontWeight(.semibold)
+                                Text("Showing \(searchManager.items.count) of \(searchManager.totalResultCount)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderless)
                     }
                 }
             }
