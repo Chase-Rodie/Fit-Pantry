@@ -178,6 +178,8 @@ struct FoodJournalView: View {
                                         } label: {
                                             Image(systemName: "trash")
                                         }
+                                        .buttonStyle(.borderless)
+                                        .disabled(viewModel.isDeletingEntry)
                                         .padding(.vertical, 15)
                                     }
                                 }
@@ -223,6 +225,8 @@ struct FoodJournalView: View {
                                         } label: {
                                             Image(systemName: "trash")
                                         }
+                                        .buttonStyle(.borderless)
+                                        .disabled(viewModel.isDeletingEntry)
                                         .padding(.vertical, 15)
                                     }
                                 }
@@ -267,6 +271,8 @@ struct FoodJournalView: View {
                                         } label: {
                                             Image(systemName: "trash")
                                         }
+                                        .buttonStyle(.borderless)
+                                        .disabled(viewModel.isDeletingEntry)
                                         .padding(.vertical, 15)
                                     }
                                 }
@@ -280,6 +286,14 @@ struct FoodJournalView: View {
                 }
             }
         }.foregroundColor(.white)
+            .alert("Couldn't delete food", isPresented: Binding(
+                get: { viewModel.deletionError != nil },
+                set: { if !$0 { viewModel.deletionError = nil } }
+            )) {
+                Button("OK", role: .cancel) { viewModel.deletionError = nil }
+            } message: {
+                Text(viewModel.deletionError ?? "")
+            }
             .onChange(of: now) { newDate in
                 viewModel.clearFoodEntries()
                 viewModel.fetchFoodEntries(mealName: "breakfast", for: newDate)

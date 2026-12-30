@@ -23,6 +23,8 @@ struct MealPlanView: View {
         MealPlanner.selectedInventoryItems(from: mealPlan, ids: selectedPantryIDs, category: selectedCategory)
     }
     @State private var showQuantityInput = false
+    @State private var isSavingMeal = false
+    @State private var mealSaveError: String?
     @State private var selectedMealType: MealType = .breakfast
     @State private var inputQuantities: [String: String] = [:]
     @State private var portionWeights: [String: String] = [:]
@@ -71,24 +73,8 @@ struct MealPlanView: View {
                                 get: { mealManager.getMeals(for: selectedDate, type: type) },
                                 set: { mealManager.setMeals(for: selectedDate, type: type, meals: $0) }
                             ),
-                            onRemove: { removedMeal in
-                                let restoredAmountInPantryUnits = removedMeal.actualConsumedPantryAmount ?? 0.0
-
-                                print("Restoring \(restoredAmountInPantryUnits) \(removedMeal.unit ?? "g") for \(removedMeal.name) (saved consumed pantry amount)")
-
-                                if !removedMeal.pantryDocID.isEmpty {
-                                    updatePantryQuantity(docID: removedMeal.pantryDocID,
-                                                         amount: restoredAmountInPantryUnits,
-                                                         unit: removedMeal.unit ?? "g")
-                                } else {
-                                    print("⚠️ pantryDocID is empty for meal: \(removedMeal.name)")
-                                }
-
-                                removeMealFromFirestore(removedMeal, for: selectedDate, type: type)
-
-                                Task {
-                                    await fetchMealsAsync()
-                                }
+                            onRemove: { _ in
+                                Task { await fetchMealsAsync() }
                             }
                         )
                             .environmentObject(mealManager)
@@ -187,6 +173,7 @@ struct MealPlanView: View {
                                     inputQuantities = [:]
                                     portionWeights = [:]
                                     quantityErrors = [:]
+                                    mealSaveError = nil
                                     selectedUnits = Dictionary(uniqueKeysWithValues: selectedMeals.map { ($0.pantryDocID, $0.unit ?? "g") })
                                     focusedQuantityField = nil
                                     showQuantityInput = true
@@ -215,6 +202,7 @@ struct MealPlanView: View {
             .sheet(isPresented: $showQuantityInput) {
                 quantitySheet
                     .presentationDetents([.large])
+                    .interactiveDismissDisabled(isSavingMeal)
             }
             .sheet(isPresented: $showMealGen) {
                 MealGenerationView(selectedMeals: Set(selectedMeals))
@@ -259,6 +247,7 @@ struct MealPlanView: View {
                         focusedQuantityField = nil
                         showQuantityInput = false
                     }
+                    .disabled(isSavingMeal)
                 }
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()
@@ -266,16 +255,23 @@ struct MealPlanView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
-                Button(action: submitSelectedMeals) {
-                    Text(selectedMeals.count == 1 ? "Log food" : "Log \(selectedMeals.count) foods")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity)
-                        .padding()
-                        .background(Color("Navy"))
-                        .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                VStack(spacing: 8) {
+                    if let mealSaveError = mealSaveError {
+                        Text(mealSaveError)
+                            .font(.footnote)
+                            .foregroundStyle(.red)
+                    }
+                    Button(action: submitSelectedMeals) {
+                        Text(isSavingMeal ? "Saving…" : (selectedMeals.count == 1 ? "Log food" : "Log \(selectedMeals.count) foods"))
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding()
+                            .background(Color("Navy"))
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                    }
+                    .disabled(selectedMeals.isEmpty || isSavingMeal)
                 }
-                .disabled(selectedMeals.isEmpty)
                 .padding(.horizontal)
                 .padding(.vertical, 8)
                 .background(.regularMaterial)
@@ -284,7 +280,9 @@ struct MealPlanView: View {
     }
 
     private func submitSelectedMeals() {
+        guard !isSavingMeal else { return }
         quantityErrors = [:]
+        mealSaveError = nil
         var validMeals: [(meal: MealPlanner, amount: Double, consumedUnit: String, pantryAmount: Double, grams: Double)] = []
 
         for meal in selectedMeals {
@@ -314,116 +312,43 @@ struct MealPlanView: View {
         }
         guard !validMeals.isEmpty, validMeals.count == selectedMeals.count else { return }
 
-        for value in validMeals {
-            let meal = value.meal
-            updatePantryQuantity(docID: meal.pantryDocID, amount: -value.pantryAmount,
-                                 unit: meal.unit ?? "g")
-
-            var updatedMeal = meal
-            updatedMeal.consumedAmount = value.amount
-            updatedMeal.consumedUnit = value.consumedUnit
-            updatedMeal.consumedGrams = value.grams
-            updatedMeal.actualConsumedPantryAmount = value.pantryAmount
-            updatedMeal.quantity -= value.pantryAmount
-            mealManager.appendMeal(for: selectedDate, type: selectedMealType, meal: updatedMeal)
-            logMeal(for: updatedMeal, amount: value.amount, type: selectedMealType)
-
-            if let index = mealPlan.firstIndex(where: { $0.pantryDocID == meal.pantryDocID }) {
-                mealPlan[index].quantity -= value.pantryAmount
-            }
+        let date = selectedDate
+        let type = selectedMealType
+        let dayKey = MealLogStore.dayKey(for: date)
+        let mealKey = type.rawValue.lowercased()
+        let planned = validMeals.map { value -> MealPlanner in
+            var meal = value.meal
+            meal.consumedAmount = value.amount
+            meal.consumedUnit = value.consumedUnit
+            meal.consumedGrams = value.grams
+            meal.actualConsumedPantryAmount = value.pantryAmount
+            meal.quantity -= value.pantryAmount
+            meal.logReference = MealLogEntryReference.new(dayKey: dayKey, mealKey: mealKey)
+            return meal
         }
 
-        selectedPantryIDs.removeAll()
-        inputQuantities.removeAll()
-        portionWeights.removeAll()
         focusedQuantityField = nil
-        showQuantityInput = false
-    }
-
-// Updates the pantry quantity in Firestore based on user input
-    func updatePantryQuantity(docID: String, amount: Double, unit: String) {
-        guard let userID = Auth.auth().currentUser?.uid else {
-            print("User not authenticated")
-            return
-        }
-
-        let db = Firestore.firestore()
-        let pantryDoc = db.collection("users")
-            .document(userID)
-            .collection("pantry")
-            .document(docID)
-
-        pantryDoc.getDocument { documentSnapshot, error in
+        isSavingMeal = true
+        MealLogStore.savePlannedMeals(planned, dayKey: dayKey, mealKey: mealKey) { error in
+            isSavingMeal = false
             if let error = error {
-                print("Error fetching pantry document: \(error.localizedDescription)")
+                mealSaveError = error.localizedDescription
                 return
             }
-
-            guard let data = documentSnapshot?.data(),
-                  let currentQuantity = data["quantity"] as? Double else {
-                print("Pantry document missing or missing quantity field")
-                return
-            }
-
-            let currentUnit = data["unit"] as? String ?? "g"
-            guard let converted = UnitConverter.convert(amount: abs(amount), from: unit, to: currentUnit) else {
-                print("Pantry unit changed; cannot safely adjust quantity without a new measurement.")
-                return
-            }
-            let signedAmount = amount < 0 ? -converted : converted
-            let newQuantity = currentQuantity + signedAmount
-            guard newQuantity.isFinite, newQuantity >= -0.000000001 else {
-                print("Pantry quantity changed; insufficient quantity.")
-                return
-            }
-
-            pantryDoc.updateData(["quantity": max(0, newQuantity)]) { error in
-                if let error = error {
-                    print("Error updating quantity: \(error.localizedDescription)")
-                } else {
-                    print("✅ Pantry \(docID) quantity updated: \(currentQuantity) + \(amount) = \(newQuantity)")
+            for meal in planned {
+                mealManager.appendMeal(for: date, type: type, meal: meal)
+                if let index = mealPlan.firstIndex(where: { $0.pantryDocID == meal.pantryDocID }) {
+                    mealPlan[index].quantity = meal.quantity
                 }
             }
+            selectedPantryIDs.removeAll()
+            inputQuantities.removeAll()
+            portionWeights.removeAll()
+            showQuantityInput = false
+            Task { await fetchMealsAsync() }
         }
     }
-    
-// Logs a meal to Firestore under the selected date and meal type
-    func logMeal(for meal: MealPlanner, amount: Double, type: MealType) {
-        guard let userID = Auth.auth().currentUser?.uid else {
-            print("User not authenticated")
-            return
-        }
 
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd"
-        let today = dateFormatter.string(from: selectedDate)
-
-        let logRef = Firestore.firestore()
-            .collection("users")
-            .document(userID)
-            .collection("mealLogs")
-            .document(today)
-
-        guard let grams = meal.consumedGrams else { return }
-        let mealData: [String: Any] = [
-            "name": meal.name,
-            "foodID": meal.foodID,
-            "amount": amount,
-            "consumed_unit": meal.consumedUnit ?? "g",
-            "consumed_grams": grams,
-            "pantry_unit": meal.unit ?? "g",
-            "foodDocID": meal.pantryDocID,
-            "calories": meal.calories,
-            "protein": meal.protein,
-            "carbs": meal.carbs,
-            "fat": meal.fat,
-            "pantryDocID": meal.pantryDocID,
-            "actual_consumed_pantry_amount": meal.actualConsumedPantryAmount ?? 0.0
-        ]
-
-        logRef.setData([type.rawValue.lowercased(): FieldValue.arrayUnion([mealData])], merge: true)
-    }
-    
 // Fetches pantry items from Firestore and filters them based on user preferences
     func fetchMealsAsync() async {
         await withCheckedContinuation { continuation in
@@ -522,45 +447,6 @@ struct MealPlanView: View {
         }
     }
     
-// Removes a meal from Firestore log for a specific date and type
-    func removeMealFromFirestore(_ meal: MealPlanner, for date: Date, type: MealType) {
-        guard let userID = Auth.auth().currentUser?.uid else {
-            print("User not authenticated")
-            return
-        }
-
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        let dateString = formatter.string(from: date)
-
-        let logRef = Firestore.firestore()
-            .collection("users")
-            .document(userID)
-            .collection("mealLogs")
-            .document(dateString)
-        logRef.getDocument { snapshot, error in
-            guard let data = snapshot?.data(),
-                  var array = data[type.rawValue.lowercased()] as? [[String: Any]] else {
-                print("Could not get array to update or data is missing")
-                return
-            }
-
-            array.removeAll {
-                ($0["foodID"] as? String == meal.foodID) &&
-                ($0["name"] as? String == meal.name)
-            }
-
-            logRef.updateData([
-                type.rawValue.lowercased(): array
-            ]) { error in
-                if let error = error {
-                    print("Error updating Firestore: \(error.localizedDescription)")
-                } else {
-                    print("Removed from Firestore successfully")
-                }
-            }
-        }
-    }
 
 }
 

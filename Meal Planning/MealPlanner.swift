@@ -42,6 +42,9 @@ struct MealPlanner: Identifiable, Hashable, Equatable {
     var consumedUnit: String? = nil
     var actualConsumedPantryAmount: Double? = nil
     var consumedGrams: Double? = nil
+    var logReference: MealLogEntryReference? = nil
+
+    var historyRowID: String { logReference?.rowID ?? id.uuidString }
 
     var nutritionWeight: Double? {
         let amount = consumedAmount ?? 0

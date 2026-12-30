@@ -111,28 +111,7 @@ struct HomePageView: View {
                                             get: { mealManager.getMeals(for: selectedDate, type: type) },
                                             set: { mealManager.setMeals(for: selectedDate, type: type, meals: $0) }
                                         ),
-                                        onRemove: { removedMeal in
-                                            let restoredAmountInPantryUnits = removedMeal.actualConsumedPantryAmount ?? 0.0
-
-                                            print("Restoring \(restoredAmountInPantryUnits) \(removedMeal.unit ?? "g") for \(removedMeal.name) (saved consumed pantry amount)")
-                                            
-                                            // Restore pantry quantity for removed meal
-                                            if !removedMeal.pantryDocID.isEmpty {
-                                                updatePantryQuantity(docID: removedMeal.pantryDocID, amount: restoredAmountInPantryUnits,
-                                                                     unit: removedMeal.unit ?? "g")
-                                            } else {
-                                                print("⚠️ pantryDocID is empty for meal: \(removedMeal.name)")
-                                            }
-                                            
-                                            // Remove the meal from Firestore log
-                                            removeMealFromFirestore(removedMeal, for: selectedDate, type: type) {
-                                                Task {
-                                                    await mealManager.restoreMeals(for: selectedDate) {
-                                                        print("Meals refreshed after deletion")
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        onRemove: { _ in }
                                     )
                                         .environmentObject(mealManager)
                                     ) {
@@ -243,31 +222,6 @@ struct HomePageView: View {
     }
 
     // Firestore helper to update pantry quantities
-    private func updatePantryQuantity(docID: String, amount: Double, unit: String) {
-        guard let userID = Auth.auth().currentUser?.uid else {
-            print("No auth user found.")
-            return
-        }
-        let docRef = Firestore.firestore()
-            .collection("users")
-            .document(userID)
-            .collection("pantry")
-            .document(docID)
-
-        docRef.getDocument { snapshot, error in
-            guard error == nil, let data = snapshot?.data() else {
-                print("Couldn't restore pantry quantity.")
-                return
-            }
-            let currentUnit = data["unit"] as? String ?? "g"
-            guard let converted = UnitConverter.convert(amount: amount, from: unit, to: currentUnit) else {
-                print("Pantry unit changed; cannot safely restore quantity without a new measurement.")
-                return
-            }
-            docRef.updateData(["quantity": FieldValue.increment(converted)])
-        }
-    }
-    
     // Reset all progress ring values to 0.0
     private func resetProgressValues() {
         progressValues = Array(repeating: 0.0, count: 5)
@@ -286,47 +240,7 @@ struct HomePageView: View {
         }
     }
     
-    // Remove a meal from Firestore's mealLogs for the given day and type
-    private func removeMealFromFirestore(_ meal: MealPlanner, for date: Date, type: MealType, completion: @escaping () -> Void){
-        guard let userID = Auth.auth().currentUser?.uid else {
-            print("User not authenticated")
-            return
-        }
 
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        let dateString = formatter.string(from: date)
-
-        let logRef = Firestore.firestore()
-            .collection("users")
-            .document(userID)
-            .collection("mealLogs")
-            .document(dateString)
-
-        logRef.getDocument { snapshot, error in
-            guard let data = snapshot?.data(),
-                  var array = data[type.rawValue.lowercased()] as? [[String: Any]] else {
-                print("Could not get array to update or data is missing")
-                return
-            }
-
-            array.removeAll {
-                ($0["foodID"] as? String == meal.foodID) &&
-                ($0["name"] as? String == meal.name)
-            }
-
-            logRef.updateData([
-                type.rawValue.lowercased(): array
-            ]) { error in
-                if let error = error {
-                    print("Error updating Firestore: \(error.localizedDescription)")
-                } else {
-                    print("Removed from Firestore successfully")
-                }
-                completion()
-            }
-        }
-    }
 }
 
 // View that displays all completed workouts for a specific day

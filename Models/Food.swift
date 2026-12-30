@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import CryptoKit
 
 // Model for Foods
 struct Food: Identifiable, Decodable, Encodable, Sendable {
@@ -44,6 +45,7 @@ struct FoodJournalItem: Identifiable, Decodable, Encodable {
     var unit: String
     var consumedGrams: Double? = nil
     var usesEstimatedWeight: Bool? = nil
+    var logReference: MealLogEntryReference? = nil
 }
 
 struct DailyTargets {
@@ -51,4 +53,57 @@ struct DailyTargets {
     let protein: Int
     let fats: Int
     let carbs: Int
+}
+
+// A food catalog ID identifies a type of food. A log reference identifies one
+// occasion on which it was eaten, even if its label and quantity are identical.
+struct MealLogEntryReference: Codable, Equatable, Sendable {
+    let dayKey: String
+    let mealKey: String
+    let entryID: String?
+    let legacyIndex: Int?
+    let legacySnapshot: String?
+
+    static func new(dayKey: String, mealKey: String) -> Self {
+        Self(dayKey: dayKey, mealKey: mealKey.lowercased(),
+             entryID: UUID().uuidString, legacyIndex: nil, legacySnapshot: nil)
+    }
+
+    static func references(in entries: [[String: Any]], dayKey: String, mealKey: String) -> [Self] {
+        let signature = snapshotSignature(entries)
+        return entries.enumerated().map { index, entry in
+            let id: String? = (entry["entryID"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            return Self(dayKey: dayKey, mealKey: mealKey.lowercased(), entryID: id,
+                        legacyIndex: id == nil ? index : nil,
+                        legacySnapshot: id == nil ? signature : nil)
+        }
+    }
+
+    var rowID: String {
+        entryID ?? "legacy-\(dayKey)-\(mealKey)-\(legacyIndex ?? -1)"
+    }
+
+    func index(in entries: [[String: Any]]) -> Int? {
+        if let entryID = entryID {
+            let matches = entries.indices.filter { entries[$0]["entryID"] as? String == entryID }
+            return matches.count == 1 ? matches.first : nil
+        }
+        // Older logs have no IDs. Only remove the exact position the user
+        // saw if the entire saved meal array is still unchanged.
+        guard let index = legacyIndex, entries.indices.contains(index),
+              let signature = legacySnapshot,
+              signature == Self.snapshotSignature(entries),
+              (entries[index]["entryID"] as? String ?? "").isEmpty else {
+            return nil
+        }
+        return index
+    }
+
+    private static func snapshotSignature(_ entries: [[String: Any]]) -> String? {
+        guard JSONSerialization.isValidJSONObject(entries),
+              let data = try? JSONSerialization.data(withJSONObject: entries, options: [.sortedKeys]) else {
+            return nil
+        }
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
 }

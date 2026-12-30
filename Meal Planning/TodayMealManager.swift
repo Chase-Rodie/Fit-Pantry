@@ -103,8 +103,9 @@ extension TodayMealManager {
                 guard let items = data[typeKey] as? [[String: Any]] else { continue }
 
                 var restoredMeals: [MealPlanner] = []
+                let references = MealLogEntryReference.references(in: items, dayKey: dateString, mealKey: typeKey)
 
-                for item in items {
+                for (index, item) in items.enumerated() {
                     guard let name = item["name"] as? String,
                           let foodID = item["foodID"] as? String,
                           let amount = item["amount"] as? Double,
@@ -133,7 +134,8 @@ extension TodayMealManager {
                         unit: item["pantry_unit"] as? String ?? unit,
                         consumedUnit: unit,
                         actualConsumedPantryAmount: item["actual_consumed_pantry_amount"] as? Double,
-                        consumedGrams: item["consumed_grams"] as? Double
+                        consumedGrams: item["consumed_grams"] as? Double,
+                        logReference: references[index]
                     )
 
                     restoredMeals.append(restoredMeal)

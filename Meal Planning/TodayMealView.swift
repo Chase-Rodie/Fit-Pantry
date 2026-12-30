@@ -12,6 +12,8 @@ struct TodayMealView: View {
     @EnvironmentObject var todayMealManager: TodayMealManager
     @Environment(\.dismiss) var dismiss
     @StateObject private var goalsVM = GoalsViewModel()
+    @State private var isDeleting = false
+    @State private var deletionError: String?
 
     let selectedDate: Date
     let mealType: MealType
@@ -33,24 +35,18 @@ struct TodayMealView: View {
                     .foregroundColor(.gray)
             } else {
                 List {
-                    ForEach(meals) { meal in
+                    ForEach(meals, id: \.historyRowID) { meal in
                         HStack {
                             Text("\(meal.name) (\(UnitConverter.displayQuantity(meal.consumedAmount ?? 0)) \(meal.consumedUnit ?? "g"))")
                             Spacer()
-                            Button(action: {
-                                withAnimation {
-                                    if let index = meals.firstIndex(where: { $0.id == meal.id }) {
-                                        let removedMeal = meals[index]
-                                        onRemove(removedMeal)
-
-                                        meals.remove(at: index)
-                                        todayMealManager.setMeals(for: selectedDate, type: mealType, meals: meals)
-                                    }
-                                }
-                            }) {
+                            Button {
+                                deleteMeal(meal)
+                            } label: {
                                 Image(systemName: "trash")
                                     .foregroundColor(.red)
                             }
+                            .buttonStyle(.borderless)
+                            .disabled(isDeleting)
                         }
                     }
                 }
@@ -117,6 +113,14 @@ struct TodayMealView: View {
                 }
             }
         }
+        .alert("Couldn't delete food", isPresented: Binding(
+            get: { deletionError != nil },
+            set: { if !$0 { deletionError = nil } }
+        )) {
+            Button("OK", role: .cancel) { deletionError = nil }
+        } message: {
+            Text(deletionError ?? "")
+        }
         .navigationBarBackButtonHidden(true)
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
@@ -133,6 +137,29 @@ struct TodayMealView: View {
         }
     }
     
+    private func deleteMeal(_ meal: MealPlanner) {
+        guard !isDeleting else { return }
+        guard let reference = meal.logReference,
+              reference.dayKey == MealLogStore.dayKey(for: selectedDate),
+              reference.mealKey == mealType.rawValue.lowercased() else {
+            deletionError = "Refresh this meal before deleting an entry."
+            return
+        }
+        isDeleting = true
+        MealLogStore.delete(reference) { error in
+            if let error = error {
+                deletionError = error.localizedDescription
+            } else {
+                // Update local history only after the transaction succeeded.
+                meals.removeAll { $0.historyRowID == meal.historyRowID }
+                onRemove(meal)
+            }
+            todayMealManager.restoreMeals(for: selectedDate) {
+                isDeleting = false
+            }
+        }
+    }
+
 // Calculates total nutritional values for the current meal list
     var mealTotals: (calories: Int, protein: Double, carbs: Double, fat: Double) {
         let filteredMeals = meals

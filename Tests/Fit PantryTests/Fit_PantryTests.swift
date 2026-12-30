@@ -183,4 +183,61 @@ final class Capstone_ProjectTests: XCTestCase {
                     imageURL: nil, category: category, quantity: quantity, unit: "piece")
     }
 
+
+    func testRepeatedFoodLogsHaveDistinctIdentities() {
+        let day = "2026-12-30"
+        let first = MealLogEntryReference.new(dayKey: day, mealKey: "breakfast")
+        let second = MealLogEntryReference.new(dayKey: day, mealKey: "breakfast")
+        XCTAssertNotEqual(first.rowID, second.rowID)
+        var entries: [[String: Any]] = [
+            ["entryID": first.rowID, "foodID": "waffle", "name": "Waffle", "amount": 1.0],
+            ["entryID": second.rowID, "foodID": "waffle", "name": "Waffle", "amount": 1.0]
+        ]
+        guard let index = second.index(in: entries) else {
+            XCTFail("Expected a unique entry index")
+            return
+        }
+        entries.remove(at: index)
+        XCTAssertEqual(entries.count, 1)
+        XCTAssertEqual(entries.first?["entryID"] as? String, first.rowID)
+        XCTAssertNil(second.index(in: entries))
+    }
+
+    func testSavedIdentitySurvivesReordering() {
+        let first = MealLogEntryReference.new(dayKey: "2026-12-30", mealKey: "lunch")
+        let second = MealLogEntryReference.new(dayKey: "2026-12-30", mealKey: "lunch")
+        let entries: [[String: Any]] = [
+            ["entryID": second.rowID, "foodID": "waffle"],
+            ["entryID": first.rowID, "foodID": "waffle"]
+        ]
+        XCTAssertEqual(first.index(in: entries), 1)
+        XCTAssertEqual(second.index(in: entries), 0)
+        XCTAssertNil(first.index(in: [entries[1], entries[1]]))
+    }
+
+    func testLegacyIdenticalEntriesRemoveOnlySelectedOccurrence() {
+        let old: [String: Any] = ["foodID": "waffle", "name": "Waffle", "amount": 1.0, "consumed_unit": "piece"]
+        var entries = [old, old]
+        let references = MealLogEntryReference.references(in: entries, dayKey: "2026-12-30", mealKey: "breakfast")
+        XCTAssertNotEqual(references[0].rowID, references[1].rowID)
+        XCTAssertEqual(references[1].index(in: entries), 1)
+        if let index = references[1].index(in: entries) { entries.remove(at: index) }
+        XCTAssertEqual(entries.count, 1)
+        // A stale legacy selection cannot delete a shifted row.
+        XCTAssertNil(references[0].index(in: entries))
+        let refreshed = MealLogEntryReference.references(in: entries, dayKey: "2026-12-30", mealKey: "breakfast")
+        XCTAssertEqual(refreshed[0].index(in: entries), 0)
+    }
+
+    func testLegacySelectionRejectsChangedSnapshot() {
+        let entries: [[String: Any]] = [
+            ["foodID": "waffle", "name": "Waffle", "amount": 1.0],
+            ["foodID": "waffle", "name": "Waffle", "amount": 2.0]
+        ]
+        let refs = MealLogEntryReference.references(in: entries, dayKey: "2026-12-30", mealKey: "dinner")
+        XCTAssertEqual(refs[0].index(in: entries), 0)
+        XCTAssertNil(refs[0].index(in: Array(entries.reversed())))
+        XCTAssertNil(refs[0].index(in: entries + [entries[0]]))
+    }
+
 }

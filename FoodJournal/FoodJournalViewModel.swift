@@ -19,61 +19,59 @@ import FirebaseFirestore
     @Published var lunchFoodEntries: [FoodJournalItem] = []
     @Published var dinnerFoodEntries: [FoodJournalItem] = []
     @Published var errorMessage: String? = nil
+    @Published var deletionError: String? = nil
+    @Published private(set) var isDeletingEntry = false
+    private var fetchIDs: [String: UUID] = [:]
     
     private let db = Firestore.firestore()
     private let collectionName = "foodEntries"
     @Published var now: Date = Date()
     
     func clearFoodEntries() {
+        fetchIDs.removeAll()
         self.breakfastFoodEntries = []
         self.lunchFoodEntries = []
         self.dinnerFoodEntries = []
     }
     
     // Get all the foods a person has eaten for a specfic day
-    func fetchFoodEntries(mealName: String, for date: Date) {
+    func fetchFoodEntries(mealName: String, for date: Date, completion: @escaping () -> Void = {}) {
         guard let userID = Auth.auth().currentUser?.uid else {
             self.errorMessage = "User not authenticated"
+            completion()
             return
         }
-        
         self.now = date
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd"
-        let formattedDate = dateFormatter.string(from: now)
+        let dayKey = MealLogStore.dayKey(for: date)
+        let mealKey = mealName.lowercased()
+        let fetchID = UUID()
+        fetchIDs[mealKey] = fetchID
 
         let docRef = Firestore.firestore()
             .collection("users")
             .document(userID)
             .collection("mealLogs")
-            .document(formattedDate)
+            .document(dayKey)
 
         docRef.getDocument { document, error in
+            guard self.fetchIDs[mealKey] == fetchID,
+                  MealLogStore.dayKey(for: self.now) == dayKey else {
+                completion()
+                return
+            }
             if let error = error {
                 self.errorMessage = "Error fetching meal log: \(error.localizedDescription)"
+                completion()
                 return
             }
-            
-            guard let document = document, document.exists else {
-                DispatchQueue.main.async {
-                    self.errorMessage = "No meal log found for this date"
-                    self.breakfastFoodEntries = []
-                    self.lunchFoodEntries = []
-                    self.dinnerFoodEntries = []
-                }
-                return
-            }
+            let mealData = document?.data()?[mealKey] as? [[String: Any]] ?? []
+            let references = MealLogEntryReference.references(in: mealData, dayKey: dayKey, mealKey: mealKey)
 
-
-            guard let mealData = document.data()?[mealName.lowercased()] as? [[String: Any]] else {
-                self.errorMessage = "No data found for meal: \(mealName)"
-                return
-            }
-
-            var entries: [FoodJournalItem] = []
+            var entries: [(index: Int, food: FoodJournalItem)] = []
             let group = DispatchGroup()
 
-            for item in mealData {
+            for (index, item) in mealData.enumerated() {
+                let reference = references[index]
                 guard
                     let foodID = item["foodID"] as? String,
                     let name = item["name"] as? String,
@@ -120,7 +118,7 @@ import FirebaseFirestore
                               rawCalories <= Double(Int32.max) else { return }
 
                         let entry = FoodJournalItem(
-                            id: UUID().uuidString,
+                            id: reference.rowID,
                             name: name,
                             foodGroup: data["Food Group"] as? String ?? data["foodGroup"] as? String ?? "Unknown",
                             food_id: foodID,
@@ -132,32 +130,35 @@ import FirebaseFirestore
                             quantity: amount,
                             unit: unit,
                             consumedGrams: grams,
-                            usesEstimatedWeight: usesEstimatedWeight
+                            usesEstimatedWeight: usesEstimatedWeight,
+                            logReference: reference
                         )
 
-                        entries.append(entry)
+                        entries.append((index, entry))
                 }
             }
 
-            // Wait for all lookups to complete
             group.notify(queue: .main) {
-                switch mealName.lowercased() {
-                case "breakfast":
-                    self.breakfastFoodEntries = entries
-                case "lunch":
-                    self.lunchFoodEntries = entries
-                case "dinner":
-                    self.dinnerFoodEntries = entries
-                default:
-                    break
-                }
+                defer { completion() }
+                guard self.fetchIDs[mealKey] == fetchID,
+                      MealLogStore.dayKey(for: self.now) == dayKey else { return }
 
-                self.saveLocally(foodEntries: entries, for: mealName)
-                self.objectWillChange.send()
+                let ordered = entries.sorted { $0.index < $1.index }.map { $0.food }
+                self.setEntries(ordered, for: mealKey)
+                self.saveLocally(foodEntries: ordered, for: mealKey)
             }
         }
     }
-    
+
+    private func setEntries(_ entries: [FoodJournalItem], for mealKey: String) {
+        switch mealKey {
+        case "breakfast": breakfastFoodEntries = entries
+        case "lunch": lunchFoodEntries = entries
+        case "dinner": dinnerFoodEntries = entries
+        default: break
+        }
+    }
+
     func saveLocally(foodEntries: [FoodJournalItem], for mealName: String) {
         let encoder = JSONEncoder()
         if let encoded = try? encoder.encode(foodEntries) {
@@ -175,85 +176,42 @@ import FirebaseFirestore
 
     
     func deleteFoodEntry(mealName: String, food: FoodJournalItem) {
-        
-        guard let userID = Auth.auth().currentUser?.uid else {
-            self.errorMessage = "User not authenticated"
+        guard !isDeletingEntry else { return }
+        let date = now
+        let mealKey = mealName.lowercased()
+        guard let reference = food.logReference,
+              reference.dayKey == MealLogStore.dayKey(for: date),
+              reference.mealKey == mealKey else {
+            deletionError = "Refresh the journal before deleting this entry."
             return
         }
-        
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd"
-        let formattedDate = dateFormatter.string(from: now)
-        
-        let mealDocRef = Firestore.firestore()
-            .collection("users")
-            .document(userID)
-            .collection("mealLogs")
-            .document(formattedDate)
-        
-        mealDocRef.getDocument { snapshot, error in
+
+        isDeletingEntry = true
+        deletionError = nil
+        MealLogStore.delete(reference) { error in
             if let error = error {
-                DispatchQueue.main.async {
-                    self.errorMessage = "Failed to fetch meal data: \(error.localizedDescription)"
+                self.deletionError = error.localizedDescription
+            } else if MealLogStore.dayKey(for: self.now) == reference.dayKey {
+                // Remove only the selected occurrence, never every matching food.
+                switch mealKey {
+                case "breakfast": self.breakfastFoodEntries.removeAll { $0.id == food.id }
+                case "lunch": self.lunchFoodEntries.removeAll { $0.id == food.id }
+                case "dinner": self.dinnerFoodEntries.removeAll { $0.id == food.id }
+                default: break
                 }
+            }
+
+            // Refresh legacy references, whose array positions may have moved.
+            guard MealLogStore.dayKey(for: self.now) == reference.dayKey else {
+                self.isDeletingEntry = false
                 return
             }
-            
-            // Get array from document for the mealName field
-            guard let document = snapshot,
-                  let mealArray = document.data()?[mealName] as? [[String: Any]] else {
-                DispatchQueue.main.async {
-                    self.errorMessage = "No data found for \(mealName)"
-                }
-                return
-            }
-
-            // Filter out the item to be deleted
-            let updatedMealArray = mealArray.filter { entry in
-                guard let entryFoodID = entry["foodID"] else { return true }
-
-                // Match Int, Int32, or even String-based foodIDs
-                if let intID = entryFoodID as? Int {
-                    return String(intID) != food.food_id
-                } else if let strID = entryFoodID as? String, let intID = Int32(strID) {
-                    return intID != Int32(food.food_id)
-                }
-                return true // if type is weird or doesn't match, keep it
-            }
-
-            // Overwrite the mealName field with the updated array
-            mealDocRef.updateData([
-                mealName: updatedMealArray
-            ]) { error in
-                if let error = error {
-                    DispatchQueue.main.async {
-                        self.errorMessage = "Failed to delete entry in Firestore: \(error.localizedDescription)"
-                    }
-                    return
-                }
-
-                DispatchQueue.main.async {
-                    // Update local state
-                    switch mealName.lowercased() {
-                    case "breakfast":
-                        self.breakfastFoodEntries.removeAll { $0.food_id == food.food_id }
-                    case "lunch":
-                        self.lunchFoodEntries.removeAll { $0.food_id == food.food_id }
-                    case "dinner":
-                        self.dinnerFoodEntries.removeAll { $0.food_id == food.food_id }
-                    default:
-                        print("Invalid Meal Name")
-                    }
-
-                    self.saveLocally(foodEntries: self.loadLocally(for: mealName), for: mealName)
-                    self.objectWillChange.send()
-                }
+            self.fetchFoodEntries(mealName: mealKey, for: date) {
+                self.isDeletingEntry = false
             }
         }
     }
 
-
-    
     func totalCaloriesForDay()-> Int {
         let breakfastCalories = breakfastFoodEntries.reduce(0) { $0 + Int($1.calories) }
         let lunchCalories = lunchFoodEntries.reduce(0) { $0 + Int($1.calories) }

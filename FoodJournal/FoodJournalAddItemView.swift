@@ -222,9 +222,8 @@ struct FoodJournalAddItemView: View {
         }
 
         // Format current date for document ID
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "yyyy-MM-dd"
-        let formattedDate = dateFormatter.string(from: selectedDate)
+        let formattedDate = MealLogStore.dayKey(for: selectedDate)
+        let reference = MealLogEntryReference.new(dayKey: formattedDate, mealKey: mealName)
 
         // Reference to the meal document
         let docRef = Firestore.firestore()
@@ -235,6 +234,7 @@ struct FoodJournalAddItemView: View {
 
         // Create the new food entry
         let newEntry: [String: Any] = [
+            "entryID": reference.rowID,
             "foodID": String(item.food_id),
             "amount": value,
             "name": item.name,
@@ -249,36 +249,16 @@ struct FoodJournalAddItemView: View {
 
         isSaving = true
         errorMessage = nil
-        docRef.getDocument { snapshot, error in
-            if let error = error {
-                DispatchQueue.main.async {
-                    isSaving = false
-                    errorMessage = "Couldn't read the meal log: \(error.localizedDescription)"
-                }
-                return
-            }
-            var mealArray = [[String: Any]]()
-
-            if let snapshot = snapshot, snapshot.exists {
-                // If the document exists, read current meal array if it exists
-                if let data = snapshot.data(), let existingArray = data[mealName] as? [[String: Any]] {
-                    mealArray = existingArray
-                }
-            }
-
-            // Append the new entry
-            mealArray.append(newEntry)
-
-            // Use setData with merge to create or update the mealName field
-            docRef.setData([mealName: mealArray], merge: true) { error in
-                DispatchQueue.main.async {
-                    isSaving = false
-                    if let error = error {
-                        errorMessage = "Couldn't log food: \(error.localizedDescription)"
-                    } else {
-                        showSheet = false
-                        viewModel.fetchFoodEntries(mealName: mealName, for: selectedDate)
-                    }
+        // The unique ID makes even identical portions distinct. Atomic
+        // arrayUnion also avoids replacing other entries during an append.
+        docRef.setData([reference.mealKey: FieldValue.arrayUnion([newEntry])], merge: true) { error in
+            DispatchQueue.main.async {
+                isSaving = false
+                if let error = error {
+                    errorMessage = "Couldn't log food: \(error.localizedDescription)"
+                } else {
+                    showSheet = false
+                    viewModel.fetchFoodEntries(mealName: mealName, for: selectedDate)
                 }
             }
         }
