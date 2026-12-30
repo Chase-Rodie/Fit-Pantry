@@ -134,7 +134,7 @@ struct AddFoodView: View {
                         .textFieldStyle(RoundedBorderTextFieldStyle())
                         .keyboardType(.decimalPad)
 
-                    FoodUnitPicker(selection: $selectedUnit)
+                    FoodUnitPicker(selection: $selectedUnit, foodName: selectedItem?.name ?? "")
                         .onChange(of: selectedUnit) { _, newUnit in
                             amountStr = UnitConverter.countUnits.contains(newUnit) ? "1" : ""
                             errorMessage = nil
@@ -238,6 +238,7 @@ struct AddFoodView: View {
 // Legacy units remain selectable when editing an older item.
 struct FoodUnitPicker: View {
     @Binding var selection: String
+    var foodName: String = ""
 
     var body: some View {
         Picker("Unit", selection: $selection) {
@@ -245,7 +246,7 @@ struct FoodUnitPicker: View {
                 ForEach(UnitConverter.weightUnits, id: \.self) { Text($0).tag($0) }
             }
             Section("Count") {
-                ForEach(UnitConverter.countUnits, id: \.self) { Text($0).tag($0) }
+                ForEach(UnitConverter.countOptions(for: foodName, including: selection), id: \.self) { Text($0).tag($0) }
             }
             Section("Volume") {
                 ForEach(UnitConverter.volumeUnits, id: \.self) { Text($0).tag($0) }

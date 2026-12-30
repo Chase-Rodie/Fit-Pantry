@@ -114,7 +114,7 @@ struct MealPlanView: View {
                                 HStack {
                                     NavigationLink(destination: MealDetailView(meal: meal.name, foodID: meal.foodID)) {
                                         VStack(alignment: .leading) {
-                                            Text("\(meal.name) (\(UnitConverter.displayQuantity(meal.quantity)) \(meal.unit ?? "g"))")
+                                            Text("\(meal.name) (\(UnitConverter.displayAmount(meal.quantity, unit: meal.unit ?? "g")))")
                                                 .font(.title3)
                                             
                                             if filteredMeals.filter({ $0.name == meal.name }).count > 1 {
@@ -298,7 +298,7 @@ struct MealPlanView: View {
                 continue
             }
             guard pantryAmount <= meal.quantity + 0.000000001 else {
-                quantityErrors[meal.pantryDocID] = "You only have \(UnitConverter.displayQuantity(meal.quantity)) \(pantryUnit)."
+                quantityErrors[meal.pantryDocID] = "You only have \(UnitConverter.displayAmount(meal.quantity, unit: pantryUnit))."
                 continue
             }
             guard let grams = UnitConverter.consumedGrams(
@@ -463,6 +463,7 @@ struct MealGenerationView: View {
     @State private var showSaveConfirmation = false
     @State private var recipeSaved = false
     @State private var retryUntil: Date?
+    @State private var recentRecipeSuggestions: [String] = []
 
     private var pantryIngredients: [PantryRecipeIngredient] {
         selectedMeals.sorted {
@@ -504,12 +505,12 @@ struct MealGenerationView: View {
                         HStack {
                             Text(ingredient.name)
                             Spacer(minLength: 8)
-                            Text("\(UnitConverter.displayQuantity(ingredient.quantity)) \(ingredient.unit)")
+                            Text("\(UnitConverter.displayAmount(ingredient.quantity, unit: ingredient.unit))")
                                 .foregroundStyle(.secondary)
                         }
                         .font(.subheadline)
                     }
-                    Text("Only selected ingredient names, amounts and units are sent to the recipe service.")
+                    Text("Only selected ingredient names, amounts, units and recent generated suggestions are sent to the recipe service.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Divider()
@@ -566,7 +567,7 @@ struct MealGenerationView: View {
                         Button {
                             Task { await generate() }
                         } label: {
-                            Text(isGenerating ? "Generating..." : remaining > 0 ? "Retry in \(remaining)s" : "Regenerate")
+                            Text(isGenerating ? "Generating..." : remaining > 0 ? "Retry in \(remaining)s" : recipe == nil ? "Try Again" : "Try Another")
                                 .font(.headline)
                                 .padding()
                                 .frame(maxWidth: .infinity)
@@ -607,10 +608,17 @@ struct MealGenerationView: View {
         retryUntil = nil
         defer { isGenerating = false }
         do {
-            let result = try await MealGenAPI().generateRecipe(pantryIngredients: pantryIngredients)
+            let result = try await MealGenAPI().generateRecipe(
+                pantryIngredients: pantryIngredients,
+                previousRecipes: recentRecipeSuggestions
+            )
             guard !Task.isCancelled else { return }
             recipe = result
             recipeSaved = false
+            if !result.hasPrefix("Mock connectivity check") {
+                recentRecipeSuggestions.append(String(result.prefix(1200)))
+                recentRecipeSuggestions = Array(recentRecipeSuggestions.suffix(3))
+            }
         } catch {
             guard !Task.isCancelled else { return }
             generationError = error.localizedDescription
@@ -680,7 +688,7 @@ struct QuantityInputRow: View {
                 Text(meal.name)
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("Available: \(UnitConverter.displayQuantity(meal.quantity)) \(meal.unit ?? "g")")
+                Text("Available: \(UnitConverter.displayAmount(meal.quantity, unit: meal.unit ?? "g"))")
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                 if showFoodID {

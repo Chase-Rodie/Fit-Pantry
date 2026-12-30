@@ -77,7 +77,7 @@ struct PantryView: View {
                                 HStack {
                                     Text(item.name)
                                     Spacer()
-                                    Text("\(UnitConverter.displayQuantity(item.quantity)) \(item.unit)")
+                                    Text("\(UnitConverter.displayAmount(item.quantity, unit: item.unit))")
                                         .foregroundColor(Color("BackgroundColor"))
                                 }
                             }
@@ -124,7 +124,7 @@ struct PantryView: View {
                             .textFieldStyle(RoundedBorderTextFieldStyle())
                             .keyboardType(.decimalPad)
 
-                        FoodUnitPicker(selection: $selectedUnit)
+                        FoodUnitPicker(selection: $selectedUnit, foodName: selectedItem?.name ?? "")
                             .onChange(of: selectedUnit) { oldUnit, newUnit in
                                 if let amount = UnitConverter.quantity(from: newQuantity),
                                    let converted = UnitConverter.convert(amount: amount, from: oldUnit, to: newUnit) {

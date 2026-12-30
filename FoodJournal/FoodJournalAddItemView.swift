@@ -133,7 +133,7 @@ struct FoodJournalAddItemView: View {
                                 .frame(maxWidth: .infinity)
 
                             // Unit Picker
-                            FoodUnitPicker(selection: $selectedUnit)
+                            FoodUnitPicker(selection: $selectedUnit, foodName: selectedItem?.name ?? "")
                                 .onChange(of: selectedUnit) { _, newUnit in
                                     amountStr = UnitConverter.countUnits.contains(newUnit) ? "1" : ""
                                     portionGramsStr = ""

@@ -37,7 +37,7 @@ struct TodayMealView: View {
                 List {
                     ForEach(meals, id: \.historyRowID) { meal in
                         HStack {
-                            Text("\(meal.name) (\(UnitConverter.displayQuantity(meal.consumedAmount ?? 0)) \(meal.consumedUnit ?? "g"))")
+                            Text("\(meal.name) (\(UnitConverter.displayAmount(meal.consumedAmount ?? 0, unit: meal.consumedUnit ?? "g")))")
                             Spacer()
                             Button {
                                 deleteMeal(meal)

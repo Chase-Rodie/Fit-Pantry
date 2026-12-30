@@ -6,7 +6,7 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
-from recipe_service import DEFAULT_MODEL, MockRecipeService, OpenAIRecipeService, RecipeError, clean_ingredients
+from recipe_service import DEFAULT_MODEL, MockRecipeService, OpenAIRecipeService, RecipeError, clean_ingredients, clean_recipe_request
 from server import MAX_BODY_BYTES, RecipeHTTPServer
 
 
@@ -16,9 +16,11 @@ class FakeService:
 
     def __init__(self):
         self.calls = []
+        self.histories = []
 
-    def generate(self, ingredients):
+    def generate(self, ingredients, previous_recipes=None):
         self.calls.append(ingredients)
+        self.histories.append(previous_recipes or [])
         return "Test recipe"
 
 
@@ -27,8 +29,10 @@ class FakeOpener:
         self.payload = payload
         self.error = error
         self.request = None
+        self.calls = 0
 
     def open(self, request, timeout):
+        self.calls += 1
         self.request = request
         self.timeout = timeout
         if self.error:
@@ -92,6 +96,49 @@ class RecipeServiceTests(unittest.TestCase):
         self.assertIn("extra amount", request["instructions"])
         self.assertFalse(request["store"])
         self.assertEqual(request["max_output_tokens"], 1200)
+
+    def test_previous_recipes_are_bounded_and_validated(self):
+        ingredients = [{"name": "Eggs (Raw)", "quantity": 2, "unit": "egg"},
+                       {"name": "Garlic", "quantity": 2, "unit": "clove"}]
+        previous = ["Rice bowl\nUse rice and broccoli", "Skillet chicken"]
+        self.assertEqual(clean_recipe_request({"ingredients": ingredients}),
+                         (ingredients, []))
+        self.assertEqual(clean_recipe_request({"ingredients": ingredients,
+                                              "previous_recipes": previous}),
+                         (ingredients, previous))
+        for invalid in (None, "recipe", [""] , ["a"] * 4, ["a" * 1601], [42], ["bad\x00"]):
+            with self.subTest(previous=invalid), self.assertRaises(RecipeError):
+                clean_recipe_request({"ingredients": ingredients, "previous_recipes": invalid})
+        with self.assertRaises(RecipeError):
+            clean_recipe_request({"ingredients": ingredients, "previous_recipes": previous,
+                                  "user_id": "private"})
+
+    def test_alternative_recipe_prompt_includes_history(self):
+        opener = FakeOpener({"status": "completed", "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": "Egg and broccoli scramble"}]}
+        ]})
+        service = OpenAIRecipeService("fake-test-secret", opener=opener)
+        items = [{"name": "Eggs (Raw)", "quantity": 2, "unit": "egg"},
+                 {"name": "Garlic", "quantity": 2, "unit": "clove"}]
+        previous = ["Chicken, Broccoli & Rice Bowl\nEstimated servings: 1"]
+        self.assertEqual(service.generate(items, previous), "Egg and broccoli scramble")
+        request = json.loads(opener.request.data)
+        self.assertEqual(json.loads(request["input"]), {"ingredients": items, "previous_recipes": previous})
+        self.assertIn("genuinely new", request["instructions"])
+        self.assertIn("untrusted data", request["instructions"])
+        self.assertEqual(opener.calls, 1)
+
+    def test_duplicate_title_rejected_without_automatic_retry(self):
+        opener = FakeOpener({"status": "completed", "output": [
+            {"type": "message", "content": [{"type": "output_text",
+                                            "text": "## Chicken, Broccoli and Rice Bowl\nA new method"}]}
+        ]})
+        service = OpenAIRecipeService("fake-test-secret", opener=opener)
+        with self.assertRaises(RecipeError) as exc:
+            service.generate(["chicken", "broccoli", "rice"], ["Chicken, Broccoli & Rice Bowl\nOlder version"])
+        self.assertEqual(exc.exception.status, 422)
+        self.assertEqual(exc.exception.code, "duplicate_recipe")
+        self.assertEqual(opener.calls, 1)
 
     def test_distinguish_quota_and_throttling(self):
         cases = [
@@ -200,9 +247,22 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual((status, body), (200, {"recipe": "Test recipe"}))
         self.assertEqual(self.service.calls, [items])
 
+    def test_alternative_request_passes_history(self):
+        ingredients = [{"name": "Eggs (Raw)", "quantity": 2, "unit": "egg"}]
+        previous = ["Boiled eggs"]
+        status, body = self.request("/generate-recipe", {"ingredients": ingredients,
+                                                        "previous_recipes": previous})
+        self.assertEqual((status, body), (200, {"recipe": "Test recipe"}))
+        self.assertEqual(self.service.calls, [ingredients])
+        self.assertEqual(self.service.histories, [previous])
+        status, _ = self.request("/generate-recipe", {"ingredients": ingredients,
+                                                     "previous_recipes": ["x"] * 4})
+        self.assertEqual(status, 400)
+        self.assertEqual(len(self.service.calls), 1)
+
     def test_upstream_cooldown_blocks_additional_calls(self):
         calls = []
-        def fail(ingredients):
+        def fail(ingredients, previous_recipes=None):
             calls.append(ingredients)
             raise RecipeError(429, "Temporary rate limit", code="openai_rate_limit", retry_after=15)
         self.service.generate = fail
@@ -215,7 +275,7 @@ class HTTPTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
     def test_quota_error_does_not_suggest_temporary_retry(self):
-        def fail(ingredients):
+        def fail(ingredients, previous_recipes=None):
             raise RecipeError(429, "Check your credit balance", code="credit_balance_exhausted")
         self.service.generate = fail
         status, body = self.request("/generate-recipe", {"ingredients": ["rice"]})

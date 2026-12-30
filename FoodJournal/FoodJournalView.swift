@@ -169,7 +169,7 @@ struct FoodJournalView: View {
                                                 Text(food.name)
                                                     .font(.system(size: 18, weight: .semibold))
                                                 
-                                                Text("Quantity: \(UnitConverter.displayQuantity(food.quantity)) \(food.unit.description)   •    Calories: \(food.calories.description)")
+                                                Text("Quantity: \(UnitConverter.displayAmount(food.quantity, unit: food.unit))   •    Calories: \(food.calories.description)")
                                             }
                                         }
                                         Spacer()
@@ -216,7 +216,7 @@ struct FoodJournalView: View {
                                                 Text(food.name)
                                                     .font(.system(size: 18, weight: .semibold))
                                                 
-                                                Text("Quantity: \(UnitConverter.displayQuantity(food.quantity)) \(food.unit.description)   •    Calories: \(food.calories.description)")
+                                                Text("Quantity: \(UnitConverter.displayAmount(food.quantity, unit: food.unit))   •    Calories: \(food.calories.description)")
                                             }
                                         }
                                         Spacer()
@@ -262,7 +262,7 @@ struct FoodJournalView: View {
                                             Text(food.name)
                                                 .font(.system(size: 18, weight: .semibold))
                                             
-                                            Text("Quantity: \(UnitConverter.displayQuantity(food.quantity)) \(food.unit.description)   •    Calories: \(food.calories.description)")
+                                            Text("Quantity: \(UnitConverter.displayAmount(food.quantity, unit: food.unit))   •    Calories: \(food.calories.description)")
                                         }
                                         }
                                         Spacer()

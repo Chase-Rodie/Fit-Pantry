@@ -15,7 +15,7 @@ import threading
 import time
 
 from recipe_service import (
-    DEFAULT_MODEL, MockRecipeService, OpenAIRecipeService, RecipeError, clean_ingredients
+    DEFAULT_MODEL, MockRecipeService, OpenAIRecipeService, RecipeError, clean_recipe_request
 )
 
 
@@ -139,7 +139,7 @@ class RecipeHandler(BaseHTTPRequestHandler):
             if len(raw) != length:
                 raise ValueError("Incomplete request")
             payload = json.loads(raw.decode("utf-8"))
-            ingredients = clean_ingredients(payload)
+            ingredients, previous_recipes = clean_recipe_request(payload)
         except (ValueError, UnicodeError, TimeoutError):
             self._error(400, "Invalid or incomplete JSON request.")
             return
@@ -156,7 +156,7 @@ class RecipeHandler(BaseHTTPRequestHandler):
             if limit:
                 self._error(limit.status, limit.message, code=limit.code, retry_after=limit.retry_after)
                 return
-            recipe = self.server.service.generate(ingredients)
+            recipe = self.server.service.generate(ingredients, previous_recipes=previous_recipes)
             self._json(200, {"recipe": recipe})
         except RecipeError as exc:
             if exc.retry_after is not None:

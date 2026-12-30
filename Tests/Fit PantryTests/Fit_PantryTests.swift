@@ -132,6 +132,34 @@ final class Capstone_ProjectTests: XCTestCase {
     }
 
 
+    func testIngredientSpecificCountUnits() {
+        XCTAssertEqual(UnitConverter.suggestedUnit(for: "Eggs (Raw)"), "egg")
+        XCTAssertEqual(UnitConverter.suggestedUnit(for: "Garlic"), "clove")
+        XCTAssertEqual(UnitConverter.suggestedUnit(for: "Garlic powder"), "g")
+        XCTAssertEqual(UnitConverter.suggestedUnit(for: "Egg whites"), "g")
+        XCTAssertEqual(UnitConverter.suggestedUnit(for: "Waffle"), "piece")
+        XCTAssertTrue(UnitConverter.countOptions(for: "Eggs (Raw)", including: "piece").contains("egg"))
+        XCTAssertTrue(UnitConverter.countOptions(for: "Garlic", including: "piece").contains("clove"))
+        XCTAssertFalse(UnitConverter.countOptions(for: "Rice", including: "g").contains("clove"))
+        XCTAssertFalse(UnitConverter.countOptions(for: "Rice", including: "g").contains("egg"))
+        XCTAssertTrue(UnitConverter.countOptions(for: "Unknown food", including: "clove").contains("clove"))
+        XCTAssertEqual(UnitConverter.displayAmount(2, unit: "egg"), "2 eggs")
+        XCTAssertEqual(UnitConverter.displayAmount(1, unit: "egg"), "1 egg")
+        XCTAssertEqual(UnitConverter.displayAmount(2, unit: "clove"), "2 cloves")
+        XCTAssertEqual(UnitConverter.displayAmount(1, unit: "clove"), "1 clove")
+        XCTAssertEqual(UnitConverter.displayAmount(2, unit: "piece"), "2 pieces")
+        XCTAssertEqual(UnitConverter.displayAmount(0.001, unit: "kg"), "0.001 kg")
+        XCTAssertEqual(UnitConverter.compatibleUnits(with: "egg"), ["egg"])
+        XCTAssertEqual(UnitConverter.compatibleUnits(with: "clove"), ["clove"])
+        XCTAssertEqual(UnitConverter.convert(amount: 2, from: "egg", to: "egg"), 2)
+        XCTAssertEqual(UnitConverter.convert(amount: 1, from: "clove", to: "clove"), 1)
+        XCTAssertNil(UnitConverter.convert(amount: 1, from: "piece", to: "clove"))
+        XCTAssertNil(UnitConverter.convert(amount: 1, from: "egg", to: "g"))
+        XCTAssertNil(UnitConverter.consumedGrams(amount: 2, unit: "egg", portionGrams: nil))
+        XCTAssertEqual(UnitConverter.consumedGrams(amount: 2, unit: "egg", portionGrams: 100), 100)
+        XCTAssertNil(UnitConverter.legacyEstimatedGrams(amount: 2, unit: "clove"))
+    }
+
     func testSmallQuantitiesStayVisible() throws {
         let kilograms = try XCTUnwrap(UnitConverter.convert(amount: 1, from: "g", to: "kg"))
         XCTAssertEqual(UnitConverter.displayQuantity(kilograms), "0.001")

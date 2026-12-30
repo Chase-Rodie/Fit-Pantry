@@ -24,7 +24,7 @@ struct FoodJournalItemView: View {
                     Text(item.name)
                         .bold()
                         .font(.system(size: 30))
-                    Text("Quantity: "+UnitConverter.displayQuantity(item.quantity) + " " + item.unit.description)
+                    Text("Quantity: " + UnitConverter.displayAmount(item.quantity, unit: item.unit))
                     if let grams = item.consumedGrams {
                         Text("Weight: \(UnitConverter.displayQuantity(grams)) g")
                     }

@@ -19,6 +19,12 @@ struct PantryRecipeIngredient: Codable {
 
 private struct PantryRecipeGenerationRequest: Encodable {
     let ingredients: [PantryRecipeIngredient]
+    let previousRecipes: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case ingredients
+        case previousRecipes = "previous_recipes"
+    }
 }
 
 struct RecipeGenerationResponse: Codable {
@@ -99,7 +105,10 @@ final class MealGenAPI {
         return try await requestRecipe(RecipeGenerationRequest(ingredients: cleanedIngredients))
     }
 
-    func generateRecipe(pantryIngredients: [PantryRecipeIngredient]) async throws -> String {
+    func generateRecipe(
+        pantryIngredients: [PantryRecipeIngredient],
+        previousRecipes: [String] = []
+    ) async throws -> String {
         guard !pantryIngredients.isEmpty else {
             throw MealGenAPIError.emptyIngredients
         }
@@ -108,7 +117,11 @@ final class MealGenAPI {
         }) else {
             throw MealGenAPIError.invalidInventory
         }
-        return try await requestRecipe(PantryRecipeGenerationRequest(ingredients: pantryIngredients))
+        let recent = previousRecipes.suffix(3).map { String($0.prefix(1200)) }
+        return try await requestRecipe(PantryRecipeGenerationRequest(
+            ingredients: pantryIngredients,
+            previousRecipes: recent.isEmpty ? nil : recent
+        ))
     }
 
     private func requestRecipe<Body: Encodable>(_ body: Body) async throws -> String {
