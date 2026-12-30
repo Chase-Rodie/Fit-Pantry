@@ -11,22 +11,46 @@ struct RecipeGenerationRequest: Codable {
     let ingredients: [String]
 }
 
+struct PantryRecipeIngredient: Codable {
+    let name: String
+    let quantity: Double
+    let unit: String
+}
+
+private struct PantryRecipeGenerationRequest: Encodable {
+    let ingredients: [PantryRecipeIngredient]
+}
+
 struct RecipeGenerationResponse: Codable {
     let recipe: String
 }
 
 private struct RecipeServiceErrorResponse: Decodable {
     let error: String
+    let retryAfterSeconds: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case error
+        case retryAfterSeconds = "retry_after_seconds"
+    }
 }
 
 enum MealGenAPIError: LocalizedError {
     case localBackendRequiresSimulator
     case invalidResponse
-    case serverError(statusCode: Int, message: String?)
+    case serverError(statusCode: Int, message: String?, retryAfterSeconds: Int?)
     case emptyIngredients
+    case invalidInventory
     case decodingFailed
     case connectionUnavailable
     case requestTimedOut
+
+    var retryAfterSeconds: Int? {
+        if case .serverError(_, _, let seconds) = self {
+            return seconds
+        }
+        return nil
+    }
 
     var errorDescription: String? {
         switch self {
@@ -34,10 +58,12 @@ enum MealGenAPIError: LocalizedError {
             return "The local recipe backend is available in the iOS simulator only. Physical-device support will require a hosted service."
         case .invalidResponse:
             return "The recipe service returned an invalid response."
-        case .serverError(let statusCode, let message):
+        case .serverError(let statusCode, let message, _):
             return message ?? "The recipe service failed with status code \(statusCode)."
         case .emptyIngredients:
             return "Add at least one ingredient before generating a recipe."
+        case .invalidInventory:
+            return "Check the selected pantry ingredient amounts and units before generating."
         case .decodingFailed:
             return "The recipe response could not be read."
         case .connectionUnavailable:
@@ -70,6 +96,22 @@ final class MealGenAPI {
             throw MealGenAPIError.emptyIngredients
         }
 
+        return try await requestRecipe(RecipeGenerationRequest(ingredients: cleanedIngredients))
+    }
+
+    func generateRecipe(pantryIngredients: [PantryRecipeIngredient]) async throws -> String {
+        guard !pantryIngredients.isEmpty else {
+            throw MealGenAPIError.emptyIngredients
+        }
+        guard pantryIngredients.allSatisfy({
+            !$0.name.isEmpty && !$0.unit.isEmpty && $0.quantity.isFinite && $0.quantity > 0
+        }) else {
+            throw MealGenAPIError.invalidInventory
+        }
+        return try await requestRecipe(PantryRecipeGenerationRequest(ingredients: pantryIngredients))
+    }
+
+    private func requestRecipe<Body: Encodable>(_ body: Body) async throws -> String {
         guard let baseURL else {
             throw MealGenAPIError.localBackendRequiresSimulator
         }
@@ -78,9 +120,7 @@ final class MealGenAPI {
         var request = URLRequest(url: url, timeoutInterval: 60)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(
-            RecipeGenerationRequest(ingredients: cleanedIngredients)
-        )
+        request.httpBody = try JSONEncoder().encode(body)
 
         let data: Data
         let response: URLResponse
@@ -102,8 +142,12 @@ final class MealGenAPI {
         }
 
         guard (200...299).contains(httpResponse.statusCode) else {
-            let message = try? JSONDecoder().decode(RecipeServiceErrorResponse.self, from: data).error
-            throw MealGenAPIError.serverError(statusCode: httpResponse.statusCode, message: message)
+            let serviceError = try? JSONDecoder().decode(RecipeServiceErrorResponse.self, from: data)
+            throw MealGenAPIError.serverError(
+                statusCode: httpResponse.statusCode,
+                message: serviceError?.error,
+                retryAfterSeconds: serviceError?.retryAfterSeconds
+            )
         }
 
         guard let decodedResponse = try? JSONDecoder().decode(

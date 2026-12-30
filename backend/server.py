@@ -8,6 +8,7 @@ from collections import deque
 import getpass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import math
 import os
 import sys
 import threading
@@ -33,16 +34,27 @@ class RecipeHTTPServer(ThreadingHTTPServer):
         self.active_recipe = threading.BoundedSemaphore(1)
         self.rate_lock = threading.Lock()
         self.recent_requests = deque()
+        self.upstream_blocked_until = 0.0
 
     def take_request_slot(self):
         now = time.monotonic()
         with self.rate_lock:
             while self.recent_requests and now - self.recent_requests[0] >= 60:
                 self.recent_requests.popleft()
+            if now < self.upstream_blocked_until:
+                return RecipeError(429, "OpenAI requested a pause before more recipes.",
+                                   code="openai_cooldown",
+                                   retry_after=max(1, math.ceil(self.upstream_blocked_until - now)))
             if len(self.recent_requests) >= MAX_REQUESTS_PER_MINUTE:
-                return False
+                return RecipeError(429, "Fit Pantry's local recipe limit was reached.",
+                                   code="local_rate_limit",
+                                   retry_after=max(1, math.ceil(60 - (now - self.recent_requests[0]))))
             self.recent_requests.append(now)
-            return True
+            return None
+
+    def respect_upstream_limit(self, seconds):
+        with self.rate_lock:
+            self.upstream_blocked_until = max(self.upstream_blocked_until, time.monotonic() + seconds)
 
 
 class RecipeHandler(BaseHTTPRequestHandler):
@@ -69,8 +81,13 @@ class RecipeHandler(BaseHTTPRequestHandler):
             pass
         self.close_connection = True
 
-    def _error(self, status, message):
-        self._json(status, {"error": message})
+    def _error(self, status, message, *, code=None, retry_after=None):
+        payload = {"error": message}
+        if code:
+            payload["code"] = code
+        if retry_after is not None:
+            payload["retry_after_seconds"] = retry_after
+        self._json(status, payload)
 
     def _is_local_native_request(self):
         port = self.server.server_port
@@ -131,16 +148,20 @@ class RecipeHandler(BaseHTTPRequestHandler):
             return
 
         if not self.server.active_recipe.acquire(blocking=False):
-            self._error(429, "A recipe is already generating. Try again shortly.")
+            self._error(429, "A recipe is already generating. Try again shortly.",
+                        code="local_busy", retry_after=3)
             return
         try:
-            if not self.server.take_request_slot():
-                self._error(429, "Local recipe limit reached. Try again in a minute.")
+            limit = self.server.take_request_slot()
+            if limit:
+                self._error(limit.status, limit.message, code=limit.code, retry_after=limit.retry_after)
                 return
             recipe = self.server.service.generate(ingredients)
             self._json(200, {"recipe": recipe})
         except RecipeError as exc:
-            self._error(exc.status, exc.message)
+            if exc.retry_after is not None:
+                self.server.respect_upstream_limit(exc.retry_after)
+            self._error(exc.status, exc.message, code=exc.code, retry_after=exc.retry_after)
         except Exception:
             # Do not reveal stack traces or secrets to the client.
             self._error(500, "The local recipe service encountered an unexpected error.")

@@ -462,6 +462,24 @@ struct MealGenerationView: View {
     @State private var didStart = false
     @State private var showSaveConfirmation = false
     @State private var recipeSaved = false
+    @State private var retryUntil: Date?
+
+    private var pantryIngredients: [PantryRecipeIngredient] {
+        selectedMeals.sorted {
+            $0.name == $1.name ? $0.pantryDocID < $1.pantryDocID : $0.name < $1.name
+        }.map {
+            PantryRecipeIngredient(
+                name: $0.name.trimmingCharacters(in: .whitespacesAndNewlines),
+                quantity: $0.quantity,
+                unit: ($0.unit ?? "g").trimmingCharacters(in: .whitespacesAndNewlines)
+            )
+        }
+    }
+
+    private func remainingCooldown(at date: Date) -> Int {
+        guard let retryUntil else { return 0 }
+        return max(0, Int(ceil(retryUntil.timeIntervalSince(date))))
+    }
 
     private var ingredients: [String] {
         var seen = Set<String>()
@@ -480,20 +498,39 @@ struct MealGenerationView: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    Text("Only selected ingredient names are sent to the recipe service.")
+                    Text("Available ingredients")
+                        .font(.headline)
+                    ForEach(Array(pantryIngredients.enumerated()), id: \.offset) { _, ingredient in
+                        HStack {
+                            Text(ingredient.name)
+                            Spacer(minLength: 8)
+                            Text("\(UnitConverter.displayQuantity(ingredient.quantity)) \(ingredient.unit)")
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.subheadline)
+                    }
+                    Text("Only selected ingredient names, amounts and units are sent to the recipe service.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
+                    Divider()
                     if isGenerating {
                         ProgressView("Generating your recipe...")
-                    } else if let generationError {
+                    }
+                    if let generationError {
                         Text(generationError)
                             .foregroundStyle(.red)
-                    } else if let recipe {
+                        if recipe != nil {
+                            Text("Showing your last successful recipe.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let recipe {
                         Text(recipe)
                         if !recipe.hasPrefix("Mock connectivity check") {
                             Text("AI-generated recipe")
                                 .font(.headline)
-                            Text("Check ingredient amounts, allergies, and safe cooking temperatures before preparing this recipe.")
+                            Text("Check available amounts, any additional required ingredients, allergies, and safe cooking temperatures before preparing this recipe.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -523,19 +560,23 @@ struct MealGenerationView: View {
                     }
                     .disabled(!canSave)
 
-                    Button {
-                        Task { await generate() }
-                    } label: {
-                        Text(isGenerating ? "Generating..." : "Regenerate")
-                            .font(.headline)
-                            .padding()
-                            .frame(maxWidth: .infinity)
-                            .background(Color("BackgroundColor"))
-                            .foregroundColor(.white)
-                            .cornerRadius(10)
-                            .opacity(isGenerating || isSaving ? 0.5 : 1)
+                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                        let remaining = remainingCooldown(at: context.date)
+                        let disabled = isGenerating || isSaving || remaining > 0
+                        Button {
+                            Task { await generate() }
+                        } label: {
+                            Text(isGenerating ? "Generating..." : remaining > 0 ? "Retry in \(remaining)s" : "Regenerate")
+                                .font(.headline)
+                                .padding()
+                                .frame(maxWidth: .infinity)
+                                .background(Color("BackgroundColor"))
+                                .foregroundColor(.white)
+                                .cornerRadius(10)
+                                .opacity(disabled ? 0.5 : 1)
+                        }
+                        .disabled(disabled)
                     }
-                    .disabled(isGenerating || isSaving)
                 }
                 .padding()
                 .background(.regularMaterial)
@@ -559,20 +600,24 @@ struct MealGenerationView: View {
 
     @MainActor
     private func generate() async {
-        guard !isGenerating && !isSaving else { return }
+        guard !isGenerating && !isSaving && remainingCooldown(at: Date()) == 0 else { return }
         isGenerating = true
-        recipe = nil
         generationError = nil
         saveError = nil
-        recipeSaved = false
+        retryUntil = nil
         defer { isGenerating = false }
         do {
-            let result = try await MealGenAPI().generateRecipe(ingredients: ingredients)
+            let result = try await MealGenAPI().generateRecipe(pantryIngredients: pantryIngredients)
             guard !Task.isCancelled else { return }
             recipe = result
+            recipeSaved = false
         } catch {
             guard !Task.isCancelled else { return }
             generationError = error.localizedDescription
+            if let serviceError = error as? MealGenAPIError,
+               let delay = serviceError.retryAfterSeconds, delay > 0 && delay <= 86400 {
+                retryUntil = Date().addingTimeInterval(TimeInterval(delay))
+            }
         }
     }
 
